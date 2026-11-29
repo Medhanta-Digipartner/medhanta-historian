@@ -1,6 +1,7 @@
 import type { Sql } from './db.js';
 import type { MlClient } from './ml.js';
 import { analyzePdm, scoreGolden, scoreMspc } from './routes/ml.js';
+import { recommend, type PdmResult } from './maintenance.js';
 
 // Scoring jobs: only APPROVED models (signed) make findings. A finding is a suggestion for a person, never an action.
 //   anomaly: every 5 min, last 6 h scored; an alarm episode becomes (or extends) an 'anomaly' finding with the
@@ -58,7 +59,8 @@ export async function runAnomaly(sql: Sql, ml: MlClient, now = Date.now()) {
 export async function runPdm(sql: Sql, ml: MlClient) {
   let n = 0;
   for (const m of await latestApproved(sql, 'pdm')) {
-    const r = await analyzePdm(sql, ml, m) as { status: string; rul_days?: number | null; rul_range_days?: (number | null)[] | null; onset?: number | null; note?: string };
+    const r = await analyzePdm(sql, ml, m) as PdmResult;
+    await recommend(sql, m, r);                     // the maintenance recommendation (what, by when, why)
     if (r.status !== 'warn' && r.status !== 'alarm') continue;
     const tag = String(m.params.tag);
     const rul = r.rul_days != null && r.rul_days > 0 ? `about ${r.rul_days.toFixed(1)} days left` : 'at or past its failure threshold';

@@ -214,14 +214,15 @@ async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void) {
         await storeModel(sql, { machineId: m.id, kind: 'mspc', params: { detrendDays: detrend, step: 300, names: d.names, byProduct: !!groups, seed: true }, body, from: fitFrom, to: fitTo, userId: null });
       }
       if (!have.has('pdm')) {
-        const watch: Record<string, { tag: string; threshold?: number; thresholdRel?: number; cov?: string }> = {
-          pump: { tag: 'VibRMS', threshold: 4.5 }, ahu: { tag: 'FilterDP', threshold: 350 }, press: { tag: 'EjectionForce', thresholdRel: 0.6, cov: 'MainForce' } };
+        const watch: Record<string, { tag: string; threshold?: number; thresholdRel?: number; cov?: string; mode: string }> = {
+          pump: { tag: 'VibRMS', threshold: 4.5, mode: 'bearing' }, ahu: { tag: 'FilterDP', threshold: 350, mode: 'filter' },
+          press: { tag: 'EjectionForce', thresholdRel: 0.6, cov: 'MainForce', mode: 'punch' } };
         const w = watch[sim]!;
         const tags = await sql<{ id: number; name: string }[]>`select id, name from tags where machine_id = ${m.id}`;
         const t = tags.find((x) => shortName(x.name) === w.tag);
         const cov = w.cov ? tags.find((x) => shortName(x.name) === w.cov) : undefined;
         if (t) await storeModel(sql, { machineId: m.id, kind: 'pdm', userId: null, body: { watch: true },
-          params: { tagId: t.id, tag: w.tag, threshold: w.threshold ?? null, thresholdRel: w.thresholdRel ?? null, direction: 'up', stat: 'median', covariates: cov ? [cov.id] : [], warnDays: 7, alarmDays: 2, seed: true } });
+          params: { tagId: t.id, tag: w.tag, threshold: w.threshold ?? null, thresholdRel: w.thresholdRel ?? null, direction: 'up', stat: 'median', covariates: cov ? [cov.id] : [], warnDays: 7, alarmDays: 2, mode: w.mode, seed: true } });
       }
       if (sim === 'press' && !have.has('golden')) {
         for (const product of (await sql<{ product: string }[]>`select distinct product from batches where machine_id = ${m.id} and product <> ''`).map((r) => r.product)) {

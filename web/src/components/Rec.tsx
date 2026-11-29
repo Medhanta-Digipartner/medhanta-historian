@@ -1,0 +1,68 @@
+import { useState } from 'react';
+import { post } from '../api.js';
+import { num, when } from '../fmt.js';
+
+// A predictive maintenance recommendation: what to do, by when, priority, why, and the effect if ignored,
+// with Plan it / Done / Dismiss for people with the right.
+export interface Rec {
+  id: number; machineId: number; modelId: number; status: string; priority: string; due: string; createdAt: string; updatedAt: string;
+  plannedFor: string | null; plannedBy: string | null; assignee: string | null; closedAt: string | null; closedBy: string | null; closeNote: string | null;
+  partChanged: boolean; mode: string; action: string; checks: string; effect: string;
+  machine?: { code: string; name: string } | null;
+  evidence: { signal: string; status: string; value: number | null; baseline: number | null; threshold: number | null; progress_pct: number | null;
+    onset: number | null; rul_days: number | null; rul_range_days: (number | null)[] | null; reset_at: number | null; note: string | null;
+    planned_stop: string | null; effect: string };
+}
+export const PRIO_CHIP: Record<string, string> = { urgent: 'chip-bad', high: 'chip-warn', medium: 'chip-info', low: '' };
+const day = (d: string | null) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '-');
+
+export function why(e: Rec['evidence']) {
+  const parts = [`${e.signal} is ${num(e.value)}`];
+  if (e.baseline != null) parts.push(`normal ${num(e.baseline)}`);
+  if (e.threshold != null) parts.push(`failure threshold ${num(e.threshold)}`);
+  if (e.progress_pct != null) parts.push(`${e.progress_pct} % of the way`);
+  if (e.onset) parts.push(`wear started ${when(e.onset * 1000)}`);
+  if (e.rul_days != null) parts.push(`about ${num(e.rul_days)} days left${e.rul_range_days ? ` (10–90 %: ${num(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : num(e.rul_range_days[1])})` : ''}`);
+  else if (e.note) parts.push(e.note);
+  return parts.join(' · ');
+}
+
+export function RecBox({ rec, canPlan, onChange, compact }: { rec: Rec; canPlan: boolean; onChange: () => void; compact?: boolean }) {
+  const [dlg, setDlg] = useState<'plan' | 'done' | 'dismiss' | null>(null);
+  const [date, setDate] = useState(String(rec.due).slice(0, 10));
+  const [who, setWho] = useState(rec.assignee ?? '');
+  const [note, setNote] = useState('');
+  const [part, setPart] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const send = async (path: string, body: object) => {
+    try { await post(`/api/maintenance/${rec.id}/${path}`, body); setDlg(null); onChange(); } catch (e) { setErr((e as Error).message); }
+  };
+  const e = rec.evidence;
+  return (
+    <div className={`recbox prio-${rec.priority}`}>
+      <div className="rec-head"><span className={`chip ${PRIO_CHIP[rec.priority]}`}>{rec.priority}</span>
+        <b>{rec.action}</b></div>
+      <div className="small"><b>By {day(rec.due)}</b>{e.planned_stop ? ` (at the planned stop expected ${when(e.planned_stop)}, before the safety date)` : ''}
+        {rec.status === 'planned' ? <> · <span className="chip chip-info">planned {day(rec.plannedFor)}, {rec.assignee}</span></> : null}</div>
+      {!compact && rec.checks && <div className="small">Also: {rec.checks}</div>}
+      <div className="small muted">Why: {why(e)}</div>
+      <div className="small muted">If ignored: {rec.effect} {e.effect ? `(${e.effect})` : ''}</div>
+      {canPlan && (rec.status === 'open' || rec.status === 'planned') && <div className="row inline-row">
+        <button onClick={() => setDlg('plan')}>{rec.status === 'planned' ? 'Re-plan' : 'Plan it'}</button>
+        <button className="primary" onClick={() => setDlg('done')}>Done</button>
+        <button onClick={() => setDlg('dismiss')}>Dismiss</button></div>}
+      {dlg && <div className="overlay" onClick={() => setDlg(null)}><div className="card dialog" onClick={(ev) => ev.stopPropagation()}>
+        <h2>{dlg === 'plan' ? 'Plan the maintenance' : dlg === 'done' ? 'Maintenance done' : 'Dismiss the recommendation'}</h2>
+        <p className="small"><b>{rec.machine?.code ?? ''}</b> {rec.action}</p>
+        {dlg === 'plan' && <><label>Date<input type="date" value={date} onChange={(ev) => setDate(ev.target.value)} /></label>
+          <label>Who<input value={who} onChange={(ev) => setWho(ev.target.value)} placeholder="name or team" /></label></>}
+        {dlg === 'done' && <><label>What was done<textarea value={note} onChange={(ev) => setNote(ev.target.value)} placeholder="e.g. drive-end bearing replaced, alignment checked" /></label>
+          <label className="check"><input type="checkbox" checked={part} onChange={(ev) => setPart(ev.target.checked)} />A part was changed (the wear trend starts again from now)</label></>}
+        {dlg === 'dismiss' && <label>Reason<textarea value={note} onChange={(ev) => setNote(ev.target.value)} placeholder="why no action is needed" /></label>}
+        {err && <p className="error">{err}</p>}
+        <div className="actions"><button onClick={() => setDlg(null)}>Cancel</button>
+          <button className="primary" onClick={() => (dlg === 'plan' ? send('plan', { date, assignee: who }) : dlg === 'done' ? send('done', { note, partChanged: part }) : send('dismiss', { reason: note }))}>Save</button></div>
+      </div></div>}
+    </div>
+  );
+}

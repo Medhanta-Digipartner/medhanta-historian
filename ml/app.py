@@ -197,6 +197,8 @@ def pdm_ep(b: dict = Body(...)):
         # A part replaced: the signal steps DOWN and stays down. Wear is fitted only after the last such step, so a
         # fresh part is not reported as "degrading" because of the old part's wear curve.
         reset = _last_step_down(ser["grid"], ser["y"], up=opts.get("direction", "up") == "up")
+        if b.get("reset_after") is not None:          # a part change recorded by a person
+            reset = max(float(b["reset_after"]), reset or 0.0)
         if reset is not None:
             keep = t >= reset
             t, run = t[keep], (run[keep] if run is not None else None)

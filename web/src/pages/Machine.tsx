@@ -5,6 +5,8 @@ import { Spark } from '../components/Chart.js';
 import { Mimic, stateOf, type LiveTag } from '../components/Mimic.js';
 import type { Me } from '../App.js';
 import { machineState } from './Overview.js';
+import { RecBox, type Rec } from '../components/Rec.js';
+import { can } from '../App.js';
 
 interface Live {
   machine: { id: number; code: string; name: string; type: string | null };
@@ -15,14 +17,17 @@ interface Live {
   connections: { name: string; kind: string; state: string | null; lastValueAt: string | null; lastError: string | null }[];
 }
 
-export function MachinePage({ id }: { id: number; me: Me }) {
+export function MachinePage({ id, me }: { id: number; me: Me }) {
   const [l, setL] = useState<Live | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [imp, setImp] = useState<{ tag: string; reason: string; score: number }[]>([]);
+  const [recs, setRecs] = useState<Rec[]>([]);
+  const loadRecs = () => get<Rec[]>(`/api/maintenance?machineId=${id}`).then(setRecs).catch(() => {});
   useEffect(() => {
     const load = () => get<Live>(`/api/machines/${id}/live`).then((x) => { setL(x); setErr(null); }).catch((e) => setErr(e.message));
     load();
     const t = setInterval(load, 2000);
+    void loadRecs();
     get<{ machineId: number; kind: string; importance: { tags: { tag: string; reason: string; score: number }[] } | null }[]>(`/api/models?machineId=${id}`)
       .then((ms) => setImp(ms.find((m) => m.kind === 'importance')?.importance?.tags ?? [])).catch(() => {});
     return () => clearInterval(t);
@@ -56,6 +61,8 @@ export function MachinePage({ id }: { id: number; me: Me }) {
             {l.connections.map((c) => <div key={c.name} className="small"><b>{c.name}</b> ({c.kind.toUpperCase()}): {c.state ?? 'not seen'} · last value {ago(c.lastValueAt)}
               {c.lastError && c.state !== 'connected' ? <div className="error small">{c.lastError}</div> : null}</div>)}
           </div>
+          {recs.length > 0 && <div className="card"><h2>Maintenance recommended</h2>
+            {recs.map((r) => <RecBox key={r.id} rec={r} canPlan={can(me, 'historian.maintenance.plan')} onChange={() => void loadRecs()} compact />)}</div>}
           <div className="card">
             <h2>Active alarms</h2>
             {!l.alarms.length && <p className="muted small">None.</p>}

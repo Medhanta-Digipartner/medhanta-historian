@@ -14,6 +14,7 @@ import { setupRoutes } from './routes/setup.js';
 import { dataRoutes } from './routes/data.js';
 import { alarmRoutes } from './routes/alarms.js';
 import { mlRoutes } from './routes/ml.js';
+import { maintenanceRoutes } from './maintenance.js';
 import type { MlClient } from './ml.js';
 
 export const VERSION = '0.1.0';
@@ -75,6 +76,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   dataRoutes(app, sql, master, o.displayTz ?? 'Asia/Kolkata');
   alarmRoutes(app, sql, master);
   mlRoutes(app, sql, master, o.ml);
+  maintenanceRoutes(app, sql, master);
 
   const root = o.webRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
   if (existsSync(path.join(root, 'index.html'))) {

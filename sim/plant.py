@@ -356,12 +356,12 @@ def build_plant(faults: list[Fault] | None = None, t0: float = 0.0, seed: int = 
 # the two join up (a bearing that is wearing in the history keeps wearing live) and an update of the demo that restarts
 # the simulators picks up the same phase. Wear builds up over days and is then "repaired"; short events (particles,
 # humidity, feeder) come every day or two. CYCLE_ZERO is chosen so that on the first demo days the pump bearing is
-# in a visible wear stage.
+# in a visible wear stage, and the machines are at different stages (pump late, press mid, AHU filter early).
 CYCLE_ZERO = 1795651200.0          # 26 Nov 2026 00:00 UTC (the pump's first wear cycle started then minus 6 days)
 WEAR = [  # machine, kind, cycle days, start offset days (from CYCLE_ZERO), ramp days, severity
     ("PUMP-07", "bearing_wear", 14.0, -6.0, 12.0, 1.0),
-    ("PRESS-01", "punch_wear", 10.0, -2.0, 9.0, 1.0),
-    ("AHU-03", "filter_clog", 9.0, 1.0, 8.0, 1.0),
+    ("PRESS-01", "punch_wear", 16.0, -14.8, 14.0, 1.0),
+    ("AHU-03", "filter_clog", 24.0, -21.3, 20.0, 1.0),
 ]
 EVENTS = [  # machine, kind, every days, offset hours, duration min, ramp min, severity
     ("AHU-03", "particle_burst", 1.0, 10.0, 12, 0, 0.9),

@@ -13,6 +13,7 @@ export const PERMISSIONS = {
   'historian.limit.sign': 'Approve tag limits (e-signature)',
   'historian.model.train': 'Train ML models',
   'historian.model.approve': 'Approve ML models for use (e-signature)',
+  'historian.maintenance.plan': 'Plan, close and dismiss predictive maintenance recommendations',
   'historian.audit.read': 'Read the audit trail',
 } as const;
 export type Permission = keyof typeof PERMISSIONS;

@@ -14,7 +14,7 @@ const edge = (method: 'GET' | 'POST', url: string, payload?: object, key = colle
 
 beforeAll(async () => {
   t = await freshApp();
-  person('eng.one', ALL.filter((p) => p !== 'historian.limit.sign' && p !== 'historian.model.approve'));
+  person('eng.one', [...ALL.filter((p) => p !== 'historian.limit.sign' && p !== 'historian.model.approve'), 'historian.maintenance.plan']);
   person('qa.one', ['historian.data.read', 'historian.limit.sign', 'historian.alarm.ack', 'historian.model.approve']);
   person('op.one', ['historian.alarm.ack']);
   person('nobody', ['other.product.read']);
@@ -261,5 +261,43 @@ describe('demo history alarm pass', () => {
     await t.owner`insert into audit_log (actor_name, action, object_type, new_value) values ('demo seed', 'demo.history_alarms', 'alarm', ${t.owner.json({ opened: 0 } as never)})`;
     const [{ n }] = await t.owner<{ n: number }[]>`select count(*)::int as n from audit_log where action = 'demo.history_alarms' and new_value->>'pass' = '2'` as unknown as [{ n: number }];
     expect(n).toBe(0);    // the old (pass-less) row does not count as pass 2
+  });
+});
+
+describe('predictive maintenance recommendations', () => {
+  it('priority and due date follow the remaining life with a safety margin', async () => {
+    const { priorityOf, dueOf, modeOf } = await import('../server/maintenance.js');
+    expect([priorityOf('alarm', 5), priorityOf('warn', 6), priorityOf('watch', 1.5), priorityOf('watch', 10), priorityOf('watch', 30), priorityOf('watch', null)])
+      .toEqual(['urgent', 'high', 'urgent', 'medium', 'low', 'low']);
+    const now = Date.UTC(2026, 10, 30);
+    expect((dueOf(10, now).getTime() - now) / 86400_000).toBeCloseTo(7);       // 30 % margin
+    expect((dueOf(4, now).getTime() - now) / 86400_000).toBeCloseTo(2);        // at least 2 days before
+    expect(dueOf(1, now).getTime()).toBe(now);                                 // now
+    expect(modeOf({ tag: 'VibRMS' })).toBe('bearing');
+    expect(modeOf({ tag: 'X', mode: 'filter' })).toBe('filter');
+  });
+  it('a degrading watch gives one open recommendation; plan, done with a part change (restarts the trend), all audited', async () => {
+    const { recommend, lastPartChange } = await import('../server/maintenance.js');
+    const [m] = await t.owner<{ id: number }[]>`insert into models (machine_id, kind, version, params, body) values (${machineId}, 'pdm', 1,
+      ${t.owner.json({ tag: 'VibRMS', threshold: 4.5, mode: 'bearing' } as never)}, '{}') returning id::int`;
+    const w = { id: m!.id, machine_id: machineId, params: { tag: 'VibRMS', threshold: 4.5, mode: 'bearing' } };
+    const res = { status: 'warn', rul_days: 3, rul_range_days: [2, 5], onset: Date.now() / 1000 - 8 * 86400, threshold: 4.5, baseline: { median: 1.6 },
+      series: { t: [1, 2], value: [3.9, 4.0] } };
+    const id = await recommend(t.sql, w, res);
+    expect(await recommend(t.sql, w, { ...res, rul_days: 2.5 })).toBe(id);   // updated, not a second one
+    const list = (await call(t.app, qa, 'GET', `/api/maintenance?machineId=${machineId}`)).json();   // op was signed out by core above
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ priority: 'high', status: 'open', modeKey: 'bearing' });
+    expect(list[0].action).toMatch(/drive-end bearing/);
+    expect(list[0].evidence.progress_pct).toBe(83);
+    expect((await call(t.app, qa, 'POST', `/api/maintenance/${id}/plan`, { date: '2026-12-01', assignee: 'Maintenance A' })).statusCode).toBe(403);
+    expect((await call(t.app, eng, 'POST', `/api/maintenance/${id}/plan`, { date: '2026-12-01', assignee: 'Maintenance A' })).statusCode).toBe(200);
+    expect((await call(t.app, eng, 'POST', `/api/maintenance/${id}/done`, { note: 'x' })).statusCode).toBe(400);
+    expect((await call(t.app, eng, 'POST', `/api/maintenance/${id}/done`, { note: 'Bearing replaced', partChanged: true })).statusCode).toBe(200);
+    expect(await lastPartChange(t.sql, m!.id)).not.toBeNull();
+    const acts = (await t.owner`select action from audit_log where object_type = 'maintenance' order by id`).map((r) => r.action);
+    expect(acts).toEqual(['maintenance.recommend', 'maintenance.plan', 'maintenance.done']);
+    const [v] = await t.owner`select status, part_changed, failure_mode from report.maintenance_recommendation_v1 where recommendation_id = ${id}`;
+    expect(v).toMatchObject({ status: 'done', part_changed: true, failure_mode: 'Pump / motor bearing wear' });
   });
 });

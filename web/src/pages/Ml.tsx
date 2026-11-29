@@ -5,6 +5,7 @@ import { Chart, type ChartSeries } from '../components/Chart.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
 import { kindOf } from '../kind.js';
+import { RecBox, type Rec } from '../components/Rec.js';
 
 interface Model { id: number; machineId: number; kind: string; version: number; params: Record<string, unknown>; from: string | null; to: string | null; createdAt: string;
   createdBy: string | null; approvedBy: string | null; approvedAt: string | null; importance: { tags: { tag: string; tagId: number | null; score: number; reason: string;
@@ -20,7 +21,9 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [sign, setSign] = useState<Model | null>(null);
-  const reload = () => machine && Promise.all([get<Model[]>(`/api/models?machineId=${machine}`).then(setModels), get<Finding[]>(`/api/findings?machineId=${machine}`).then(setFindings)]);
+  const [recs, setRecs] = useState<Rec[]>([]);
+  const reload = () => machine && Promise.all([get<Model[]>(`/api/models?machineId=${machine}`).then(setModels), get<Finding[]>(`/api/findings?machineId=${machine}`).then(setFindings),
+    get<Rec[]>(`/api/maintenance?machineId=${machine}`).then(setRecs)]);
   useEffect(() => { get<typeof machines>('/api/machines').then((m) => { setMachines(m); if (!machine && m[0]) setMachine(m[0].id); }); }, []);
   useEffect(() => { void reload(); }, [machine]);
   const run = async (label: string, f: () => Promise<unknown>) => {
@@ -68,7 +71,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
 
       <h2 style={{ margin: '24px 0 10px' }}>Wear and remaining life</h2>
       <div className="grid2">
-        {pdms.map((m) => <PdmCard key={m.id} model={m} approveBtn={approveBtn} />)}
+        {pdms.map((m) => <PdmCard key={m.id} model={m} approveBtn={approveBtn} rec={recs.find((r) => r.modelId === m.id)} canPlan={can(me, 'historian.maintenance.plan')} onChange={() => void reload()} />)}
         {can(me, 'historian.model.train') && machine && <WatchForm machine={machine} onDone={() => void reload()} />}
       </div>
 
@@ -134,7 +137,7 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
   );
 }
 
-function PdmCard({ model, approveBtn }: { model: Model; approveBtn: (m: Model) => JSX.Element }) {
+function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; approveBtn: (m: Model) => JSX.Element; rec?: Rec; canPlan: boolean; onChange: () => void }) {
   const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; threshold: number | null; note?: string; onset: number | null;
     series?: { t: number[]; value: (number | null)[] }; reset_at?: number | null; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -151,6 +154,8 @@ function PdmCard({ model, approveBtn }: { model: Model; approveBtn: (m: Model) =
         : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
         {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}
         {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}
+      {rec && <RecBox rec={rec} canPlan={canPlan} onChange={onChange} />}
+      {!rec && r && r.status !== 'normal' && !model.approvedBy && <p className="muted small">A maintenance recommendation appears here once the watch is approved.</p>}
       {series.length > 0 && <Chart series={series} height={200} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
       <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">threshold {p.threshold != null ? num(p.threshold) : `+${(p.thresholdRel ?? 0) * 100}% over normal`}</span></div>
     </div>
@@ -161,12 +166,15 @@ function WatchForm({ machine, onDone }: { machine: number; onDone: () => void })
   const [tags, setTags] = useState<{ id: number; name: string; unit: string; dataType: string }[]>([]);
   const [tagId, setTagId] = useState<number | ''>('');
   const [thr, setThr] = useState('');
+  const [mode, setMode] = useState('');
+  const [modes, setModes] = useState<{ key: string; name: string }[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { get<typeof modes>('/api/failure-modes').then(setModes).catch(() => {}); }, []);
   useEffect(() => { get<typeof tags>(`/api/tags?machineId=${machine}`).then((t) => setTags(t.filter((x) => x.dataType === 'number'))); }, [machine]);
   const save = async () => {
     try {
       const rel = thr.trim().endsWith('%');
-      await post('/api/ml/pdm/watch', { tagId, threshold: rel ? null : Number(thr), thresholdRel: rel ? Number(thr.replace('%', '')) / 100 : null });
+      await post('/api/ml/pdm/watch', { tagId, threshold: rel ? null : Number(thr), thresholdRel: rel ? Number(thr.replace('%', '')) / 100 : null, ...(mode ? { mode } : {}) });
       setThr(''); setTagId(''); onDone();
     } catch (e) { setErr((e as Error).message); }
   };
@@ -175,6 +183,7 @@ function WatchForm({ machine, onDone }: { machine: number; onDone: () => void })
       <p className="muted small">Pick a signal that rises as a part wears (vibration, current, filter dP, ejection force) and its failure threshold from engineering (a value, or a % rise like 60%).
         The trend and remaining life come from the data.</p>
       <label>Tag<select value={tagId} onChange={(e) => setTagId(Number(e.target.value))}><option value="">Pick</option>{tags.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.unit})</option>)}</select></label>
+      <label>Failure mode (what to recommend)<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="">guess from the tag</option>{modes.map((m) => <option key={m.key} value={m.key}>{m.name}</option>)}</select></label>
       <label>Failure threshold<input value={thr} onChange={(e) => setThr(e.target.value)} placeholder="e.g. 7.1 or 60%" /></label>
       {err && <p className="error small">{err}</p>}
       <div><button className="primary" disabled={!tagId || !thr} onClick={save}>Start watching</button></div>

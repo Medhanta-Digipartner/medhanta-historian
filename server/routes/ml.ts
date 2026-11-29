@@ -7,6 +7,7 @@ import { Refusal, requireActiveMachine, type Master } from '../master.js';
 import { MlOff, type MlClient } from '../ml.js';
 import { machineData, machineEvents, machineTags, shortName } from '../mldata.js';
 import { signedActions } from './auth.js';
+import { lastPartChange } from '../maintenance.js';
 
 // ML in the app: train (engineer), approve with an e-signature (QA), then the scoring jobs use it (server/mljobs.ts).
 // Models are JSON in the models table, versioned; nothing is used for findings before approval.
@@ -121,7 +122,8 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
   app.post('/api/ml/pdm/watch', { preHandler: requirePermission('historian.model.train') }, async (req, reply) => {
     const b = z.object({ tagId: z.number().int().positive(), threshold: z.number().nullable().default(null), thresholdRel: z.number().positive().nullable().default(null),
       direction: z.enum(['up', 'down']).default('up'), stat: z.enum(['median', 'cv']).default('median'), covariates: z.array(z.number().int()).max(3).default([]),
-      warnDays: z.number().min(0.5).max(60).default(7), alarmDays: z.number().min(0.1).max(30).default(2) }).safeParse(req.body);
+      warnDays: z.number().min(0.5).max(60).default(7), alarmDays: z.number().min(0.1).max(30).default(2),
+      mode: z.string().regex(/^[a-z][a-z0-9_]{1,30}$/).optional() }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'invalid', problems: b.error.issues.map((i) => i.message) });
     if ((b.data.threshold == null) === (b.data.thresholdRel == null)) throw new Refusal('Give a failure threshold: a value, or a % rise over normal.');
     const [t] = await sql<{ machine_id: number | null; name: string }[]>`select machine_id::int, name from tags where id = ${b.data.tagId} and data_type = 'number'`;
@@ -230,7 +232,9 @@ export async function analyzePdm(sql: Sql, ml: MlClient, m: ModelRow) {
   const cov = p.covariates?.length ? (await sql<{ name: string }[]>`select name from tags where id = any(${p.covariates})`).map((r) => shortName(r.name)) : [];
   const d = await machineData(sql, m.machine_id, from, to, 600, [p.tag, ...cov]);
   if (!d.tags[p.tag]) return { status: 'insufficient_data' };
+  const resetAfter = await lastPartChange(sql, m.id);
   return ml.call('/pdm', {
+    ...(resetAfter ? { reset_after: resetAfter } : {}),
     t: d.t, tags: d.tags, running: d.running, signal: p.tag, covariates: cov, threshold: p.threshold, threshold_rel: p.thresholdRel,
     direction: p.direction, stat: p.stat, warn_days: p.warnDays, alarm_days: p.alarmDays, series_days: 30,
   });
