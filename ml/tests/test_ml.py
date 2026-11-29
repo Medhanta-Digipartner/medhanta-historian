@@ -151,6 +151,8 @@ def test_pdm_press_after_part_change_on_the_demo_timeline():
     assert abs(r["reset_at"] - part_change) <= 2 * 3600            # the part change, not a product change
     assert r["correction"]["kind"] == "multiplicative" and abs(r["correction"]["coef"][1] - 0.5) < 0.1
     assert r["onset"] is not None
+    # the screen shows the load-corrected series and value (what the trend and threshold refer to)
+    assert r["series_corrected"] and r["current"] > r["baseline"]["median"] and 0 < r["progress"] < 1
     true_left = 8.1
     assert r["rul_days"] is not None and true_left / 2.5 < r["rul_days"] < true_left * 2.5
     lo, hi = r["rul_range_days"]

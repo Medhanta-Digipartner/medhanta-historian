@@ -9,7 +9,7 @@ export interface Rec {
   plannedFor: string | null; plannedBy: string | null; assignee: string | null; closedAt: string | null; closedBy: string | null; closeNote: string | null;
   partChanged: boolean; mode: string; action: string; checks: string; effect: string;
   machine?: { code: string; name: string } | null;
-  evidence: { signal: string; status: string; value: number | null; baseline: number | null; threshold: number | null; progress_pct: number | null;
+  evidence: { signal: string; status: string; value: number | null; corrected?: boolean; baseline: number | null; threshold: number | null; progress_pct: number | null;
     onset: number | null; rul_days: number | null; rul_range_days: (number | null)[] | null; rate_days?: number | null; reset_at: number | null; note: string | null;
     planned_stop: string | null; effect: string };
 }
@@ -17,7 +17,7 @@ export const PRIO_CHIP: Record<string, string> = { urgent: 'chip-bad', high: 'ch
 const day = (d: string | null) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '-');
 
 export function why(e: Rec['evidence']) {
-  const parts = [`${e.signal} is ${num(e.value)}`];
+  const parts = [`${e.signal} is ${num(e.value)}${e.corrected ? ' (corrected for product)' : ''}`];
   if (e.baseline != null) parts.push(`normal ${num(e.baseline)}`);
   if (e.threshold != null) parts.push(`failure threshold ${num(e.threshold)}`);
   if (e.progress_pct != null) parts.push(`${e.progress_pct} % of the way`);

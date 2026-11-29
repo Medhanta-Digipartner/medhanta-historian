@@ -13,7 +13,7 @@ import { Refusal, machineNames, type Master } from './master.js';
 
 export interface PdmResult {
   status: string; rul_days?: number | null; rul_range_days?: (number | null)[] | null; rate_days?: number | null; onset?: number | null; threshold?: number | null;
-  baseline?: { median?: number } | null; reset_at?: number | null; note?: string; series?: { t: number[]; value: (number | null)[] };
+  baseline?: { median?: number } | null; current?: number | null; progress?: number | null; series_corrected?: boolean; reset_at?: number | null; note?: string; series?: { t: number[]; value: (number | null)[] };
 }
 type Watch = { id: number; machine_id: number; params: Record<string, unknown> };
 
@@ -90,14 +90,17 @@ export async function recommend(sql: Sql, w: Watch, r: PdmResult): Promise<numbe
   const stop = await nextPlannedStop(sql, w.machine_id);
   const atStop = stop && stop < due ? stop : null;
   if (atStop) due = atStop;
+  // the value the analysis uses (load-corrected when the watch has covariates: a heavier product needs more force)
   const ys = (r.series?.value ?? []).filter((x): x is number => x != null);
-  const now = ys.length ? ys[ys.length - 1]! : null;
+  const now = r.current ?? (ys.length ? ys[ys.length - 1]! : null);
   const base = r.baseline?.median ?? null;
   const thr = r.threshold ?? null;
-  const raw = now != null && base != null && thr != null && thr !== base ? Math.round((100 * (now - base)) / (thr - base)) : null;
+  // rounded DOWN, like the 10 % gate of the analysis: it never says "10 %" while the estimate is still "too early"
+  const raw = r.progress != null ? Math.floor(100 * r.progress + 1e-9)
+    : now != null && base != null && thr != null && thr !== base ? Math.floor((100 * (now - base)) / (thr - base)) : null;
   const progress = raw != null && raw >= 0 ? raw : null;        // below normal: no "% of the way"
   const evidence = {
-    signal: String(w.params.tag ?? ''), status: r.status, value: now, baseline: base, threshold: thr, progress_pct: progress,
+    signal: String(w.params.tag ?? ''), status: r.status, value: now, corrected: !!r.series_corrected, baseline: base, threshold: thr, progress_pct: progress,
     onset: r.onset ?? null, rul_days: rul, rul_range_days: r.rul_range_days ?? null, rate_days: rul == null ? r.rate_days ?? null : null, reset_at: r.reset_at ?? null, note: r.note ?? null,
     planned_stop: atStop, effect: await lossOf(sql, w.machine_id, f.repair_hours),
   };

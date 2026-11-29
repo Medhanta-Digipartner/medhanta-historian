@@ -142,5 +142,7 @@ Example reasons (test set):
 - **AHU filter: range too narrow** on the demo timeline (estimates within 0.3 day, early side, but the range is only
   about +-0.1 day wide, so it rarely contains the real crossing); one false filter alert on the tuning set
   (0.09/week). Demo timeline evaluation (every 12 h, 48 days, two seeds): press 0.2 day median error, range holds
-  the truth 26-32 of 42; pump 0.4 day, 20-21 of 26.
+  the truth 37-38 of 42; pump 0.4 day, 20-21 of 26. The range reaches up to the time at the current rate (the
+  longest a speeding-up wear can take): right after the filter passes 10 % the estimate is 2.6-4 days for about
+  12 h (a slow rise then a faster one looks like speeding up), with the range up to the real 11 days.
 

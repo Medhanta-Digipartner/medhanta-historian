@@ -140,7 +140,8 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
 
 function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; approveBtn: (m: Model) => JSX.Element; rec?: Rec; canPlan: boolean; onChange: () => void }) {
   const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; rate_days?: number | null; threshold: number | null; note?: string; onset: number | null;
-    series?: { t: number[]; value: (number | null)[] }; reset_at?: number | null; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
+    series?: { t: number[]; value: (number | null)[] }; reset_at?: number | null; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null;
+    series_corrected?: boolean; progress?: number | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     let stop = false;
@@ -151,7 +152,7 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
   }, [model.id]);
   const p = model.params as { tag: string; threshold: number | null; thresholdRel: number | null; stat: string };
   const chip = { normal: 'chip-ok', watch: 'chip-info', warn: 'chip-warn', alarm: 'chip-bad', insufficient_data: '' }[r?.status ?? ''] ?? '';
-  const series: ChartSeries[] = r?.series ? [{ label: p.tag, t: r.series.t, v: r.series.value, color: '#e8500f' },
+  const series: ChartSeries[] = r?.series ? [{ label: r.series_corrected ? `${p.tag} (corrected for product)` : p.tag, t: r.series.t, v: r.series.value, color: '#e8500f' },
     ...(r.curve ? [{ label: 'trend + forecast', t: r.curve.t, v: r.curve.value, color: '#6b46c1', dash: true }] : [])] : [];
   return (
     <div className="card">
@@ -159,7 +160,7 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
       {!r && (!err || err === 'busy') && <p className="muted small">Calculating… the ML worker is busy; this card fills in by itself.</p>}
       {err && err !== 'busy' && <p className="error small">{err}</p>}
       {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{days(r.rul_days)}</b>{r.rul_range_days ? ` (likely ${days(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : days(r.rul_range_days[1])})` : ''}</>
-        : r.rate_days != null ? <>Degrading; at the current rate about <b>{days(r.rate_days)}</b> to the threshold <span className="muted small">(sooner if the wear speeds up; a remaining-life estimate comes at 10 % of the way)</span></>
+        : r.rate_days != null ? <>Degrading; at the current rate about <b>{days(r.rate_days)}</b> to the threshold <span className="muted small">(sooner if the wear speeds up; a remaining-life estimate comes at 10 % of the way{r.progress != null && r.progress >= 0 ? `, now ${Math.floor(100 * r.progress + 1e-9)} %` : ''})</span></>
         : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
         {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}
         {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}

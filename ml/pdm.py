@@ -103,6 +103,7 @@ def analyze(t, v, running=None, threshold: float | None = None, threshold_rel: f
         if info:
             y = yc
             out["correction"] = {**info, "covariates": series["cov_names"]}
+            out["_corrected"] = y          # the series the trend is fitted on (shown instead of the raw one)
     sgn = 1.0 if direction == "up" else -1.0
     med = float(np.median(y[bm]))
     sd = float(1.4826 * np.median(np.abs(y[bm] - med))) or float(np.nanstd(y[bm])) or 1e-9
@@ -122,6 +123,8 @@ def analyze(t, v, running=None, threshold: float | None = None, threshold_rel: f
     out["cusum"] = float(S[i_now])
     current = float(np.nanmedian(y[max(0, i_now - 5):i_now + 1]))
     out["current"] = current
+    if thr is not None:                    # share of the way from normal to the threshold (the 10 % gate below)
+        out["progress"] = float(sgn * (current - med) / max(sgn * (thr - med), 1e-12))
     if S[i_now] < h or cur_onset[i_now] < 0:
         out["status"] = "normal"
         return out
@@ -163,15 +166,11 @@ def analyze(t, v, running=None, threshold: float | None = None, threshold_rel: f
     if moved < 6 or progress < 0.1 or fit.get("r2", 0) < 0.6 or (grid[i_now] - grid[o]) < DAY:
         out["status"] = "watch"
         out["note"] = "degrading, too early for a time estimate"
-        last = tt >= -1.0
-        if moved >= 6 and (grid[i_now] - grid[o]) >= 0.5 * DAY and last.sum() >= 12:
-            slope = float(np.polyfit(tt[last], yy[last], 1)[0])
-            if sgn * slope > 0:
-                rate = sgn * (thr - current) / (sgn * slope)
-                if 0 < rate < 3650:
-                    out["rate_days"] = round(rate, 2)
-                    out["note"] = "degrading; at the current rate about %s to the threshold (sooner if the wear speeds up)" % (
-                        f"{rate:.0f} days" if rate >= 2 else f"{rate * 24:.0f} h")
+        rate = rate_time(tt, yy, thr, current, sgn)
+        if moved >= 6 and (grid[i_now] - grid[o]) >= 0.5 * DAY and rate is not None:
+            out["rate_days"] = round(rate, 2)
+            out["note"] = "degrading; at the current rate about %s to the threshold (sooner if the wear speeds up)" % (
+                f"{rate:.0f} days" if rate >= 2 else f"{rate * 24:.0f} h")
         return out
     # The estimate is the crossing of the CURRENT fit (the curve the screen draws), so number and chart agree; the fits
     # at -6/-12/-18 h only steady the status: it is "alarm"/"warn" when their median says so too.
@@ -188,6 +187,11 @@ def analyze(t, v, running=None, threshold: float | None = None, threshold_rel: f
         if pl:
             lo = min([lo] + [c for c in pl if c is not None])
             hi = np.inf if any(c is None for c in pl) else max([hi] + pl)
+        # a speeding-up curve fitted across a bend (slow rise, then faster) can be far too steep for a while; the time
+        # at the current rate is the longest a speeding-up wear can take, so the range reaches up to it
+        rate = rate_time(tt, yy, thr, current, sgn) if fit["kind"] != "linear" else None
+        if rate is not None:
+            hi = max(hi, rate)
         out["rul_range_days"] = [round(float(lo), 2), None if not np.isfinite(hi) else round(float(hi), 2)]
     # status from the steadier of the two (current fit, median of the recent fits): one noisy hour moves neither alone
     steady = None if rul is None else (rul if rul_med is None or not np.isfinite(rul_med) else max(rul, rul_med))
@@ -224,6 +228,18 @@ def load_correct(y, C, fit):
     out = np.exp(out) if mult else out
     out[~allc] = np.nan
     return out, {"coef": beta.tolist(), "kind": "multiplicative" if mult else "additive"}
+
+
+def rate_time(tt, yy, thr, current, sgn) -> float | None:
+    """Days to the threshold at the current rate: the straight line through the last 24 h (None if not rising)."""
+    last = tt >= -1.0
+    if thr is None or last.sum() < 12:
+        return None
+    slope = float(np.polyfit(tt[last], yy[last], 1)[0])
+    if sgn * slope <= 0:
+        return None
+    rate = sgn * (thr - current) / (sgn * slope)
+    return float(rate) if 0 < rate < 3650 else None
 
 
 def boot_crossings(fit, tt, yy, base, sgn, thr, pre=None, n=200, seed=0) -> list[float]:

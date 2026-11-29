@@ -305,7 +305,7 @@ describe('predictive maintenance recommendations', () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ priority: 'high', status: 'open', modeKey: 'bearing' });
     expect(list[0].action).toMatch(/drive-end bearing/);
-    expect(list[0].evidence.progress_pct).toBe(83);
+    expect(list[0].evidence.progress_pct).toBe(82);                         // 82.8 %, rounded down like the 10 % gate
     expect((await call(t.app, qa, 'POST', `/api/maintenance/${id}/plan`, { date: '2026-12-01', assignee: 'Maintenance A' })).statusCode).toBe(403);
     expect((await call(t.app, eng, 'POST', `/api/maintenance/${id}/plan`, { date: '2026-12-01', assignee: 'Maintenance A' })).statusCode).toBe(200);
     expect((await call(t.app, eng, 'POST', `/api/maintenance/${id}/done`, { note: 'x' })).statusCode).toBe(400);
@@ -326,6 +326,10 @@ describe('predictive maintenance recommendations', () => {
     const [r] = await t.owner`select priority, due_date::text as due, evidence from maintenance_recs where id = ${id}`;
     expect(r!.priority).toBe('medium');                                     // not urgent before a real estimate
     expect(r!.evidence).toMatchObject({ rul_days: null, rate_days: 15 });
+    await recommend(t.sql, w, { status: 'watch', rul_days: null, rate_days: 15, onset: Date.now() / 1000 - 86400, threshold: 350, baseline: { median: 155 },
+      current: 174.4, progress: 0.0995, series_corrected: true, series: { t: [1], value: [170] } });
+    const [r2] = await t.owner`select evidence from maintenance_recs where id = ${id}`;
+    expect(r2!.evidence).toMatchObject({ value: 174.4, corrected: true, progress_pct: 9 });  // 9 % until the estimate starts at 10 %
     const days = (new Date(`${r!.due}T12:00:00Z`).getTime() - Date.now()) / 86400_000;
     expect(days).toBeLessThan(5);                                           // 15 x 30 % = 4.5 days (or a planned stop before)
   });

@@ -236,7 +236,12 @@ def pdm_ep(b: dict = Body(...)):
         _fail(e)
     days = float(b.get("series_days", 30))
     m = ser["grid"] >= ser["grid"][-1] - days * 86400
-    r["series"] = {"t": ser["grid"][m], "value": ser["y"][m]}
+    shown = np.asarray(ser["y"], float).copy()
+    corr = r.pop("_corrected", None)       # load-corrected values: what the trend, threshold and "current" refer to
+    if corr is not None:
+        shown[:len(corr)] = corr
+    r["series"] = {"t": ser["grid"][m], "value": shown[m]}
+    r["series_corrected"] = corr is not None
     if r.get("fit"):
         tt = (ser["grid"][m] - r["now"]) / 86400
         # forecast only while it means something: not once the threshold is passed, never far past it (an
