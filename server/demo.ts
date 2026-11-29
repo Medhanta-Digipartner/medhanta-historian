@@ -19,7 +19,27 @@ export const EDGE_COLLECTOR = 'plant-edge';
 const SEED = { id: null, fullName: 'demo seed (DEMO-ONLY simulated plant)' };
 const REASON = 'demo seed: simulated plant for the demo installation (not plant data)';
 
-/** The bundled collector's key comes from the installation's secrets (HISTORIAN_EDGE_KEY); only its hash is stored. */
+/**
+ * The bundled collector's key, without any secret in the installation config: the app makes a random key once and
+ * writes it (with the demo flag) into a volume shared ONLY with the edge container (EDGE_SHARE, read-only there), so the
+ * edge never needs the app's settings file with its database password. HISTORIAN_EDGE_KEY, if set, is used instead.
+ */
+export async function edgeKey(): Promise<string | undefined> {
+  if (process.env.HISTORIAN_EDGE_KEY) return process.env.HISTORIAN_EDGE_KEY;
+  const dir = process.env.EDGE_SHARE;
+  if (!dir) return undefined;
+  const { existsSync, readFileSync, writeFileSync, renameSync } = await import('node:fs');
+  const { randomBytes } = await import('node:crypto');
+  const file = `${dir}/edge.json`;
+  let key: string | undefined;
+  try { key = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { key?: string }).key : undefined; } catch { key = undefined; }
+  key ??= randomBytes(24).toString('base64url');
+  writeFileSync(`${file}.tmp`, JSON.stringify({ key, name: EDGE_COLLECTOR, demo: process.env.HISTORIAN_DEMO === '1' }), { mode: 0o644 });
+  renameSync(`${file}.tmp`, file);
+  return key;
+}
+
+/** The bundled collector's key (see edgeKey); only its hash is stored. */
 export async function ensureEdgeCollector(sql: Sql, key: string | undefined) {
   if (!key || key.length < 20) return null;
   const h = hashKey(key);

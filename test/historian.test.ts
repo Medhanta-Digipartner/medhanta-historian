@@ -216,3 +216,40 @@ describe('readings table', () => {
     expect((await call(t.app, op, 'GET', `/api/readings?from=${to}&to=${from}`)).statusCode).toBe(400);
   });
 });
+
+describe('PL-01 back-channel logout', () => {
+  it('PL-01 a logout from core ends every session of that person at once; a bad token changes nothing', async () => {
+    const { cookie } = await login(t.app, 'op.one');
+    expect((await call(t.app, cookie, 'GET', '/api/me')).statusCode).toBe(200);
+    const form = (tok: string) => t.app.inject({ method: 'POST', url: '/backchannel-logout', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: `logout_token=${tok}` });
+    expect((await form('forged')).statusCode).toBe(400);
+    expect((await call(t.app, cookie, 'GET', '/api/me')).statusCode).toBe(200);
+    expect((await form('logout:op.one')).statusCode).toBe(200);
+    expect((await call(t.app, cookie, 'GET', '/api/me')).statusCode).toBe(401);
+  });
+  it('PL-01 a logout token must be from core, for this product, fresh, a logout event, without nonce, naming someone', async () => {
+    const { checkLogoutClaims, BACKCHANNEL_EVENT } = await import('../server/signon.js');
+    const now = 1_800_000_000;
+    const ok = { iss: 'https://x/oidc', aud: 'historian', iat: now, sub: 'abc', events: { [BACKCHANNEL_EVENT]: {} } };
+    expect(checkLogoutClaims(ok, 'https://x/oidc', 'historian', now)).toEqual({ sub: 'abc' });
+    for (const bad of [{ iss: 'https://evil' }, { aud: 'ops' }, { iat: now - 3600 }, { events: {} }, { nonce: 'n' }, { sub: '' }]) {
+      expect(() => checkLogoutClaims({ ...ok, ...bad }, 'https://x/oidc', 'historian', now)).toThrow();
+    }
+  });
+});
+
+describe('alarms over late history', () => {
+  it('a history pass finds past excursions even when a newer (live) alarm exists, and adds nothing twice', async () => {
+    const [tag] = await t.owner<{ id: number }[]>`select id from tags where name = 'PUMP-07.VibRMS'`;
+    const base = Date.now() - 5 * 86400_000;                              // five days ago: a back-filled excursion
+    const vals = [[0, 2], [60, 8], [120, 8.2], [180, 8.1], [240, 2], [300, 2], [360, 2], [420, 2]].map(([s, v]) => [tag!.id, base + s! * 1000, v, null, 0, null]);
+    await edge('POST', '/edge/v1/samples', { samples: vals });
+    const before = (await t.owner`select count(*)::int as n from alarms where tag_id = ${tag!.id}`)[0]!.n;
+    await runAlarms(t.sql, Date.now(), { tags: [tag!.id], fromMs: base - 60_000 });
+    const after = await t.owner<{ start_ts: Date; level: string }[]>`select start_ts, level from alarms where tag_id = ${tag!.id} order by start_ts`;
+    expect(after.length).toBe(before + 2);                                 // alert + action for the old excursion
+    expect(after[0]!.start_ts.getTime()).toBe(base + 60_000);
+    await runAlarms(t.sql, Date.now(), { tags: [tag!.id], fromMs: base - 60_000 });
+    expect((await t.owner`select count(*)::int as n from alarms where tag_id = ${tag!.id}`)[0]!.n).toBe(before + 2);
+  });
+});

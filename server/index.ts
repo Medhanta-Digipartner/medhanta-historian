@@ -6,7 +6,7 @@ import { MASTER_TIMEOUTS, sqlMaster } from './master.js';
 import { httpMlClient } from './ml.js';
 import { oidcSignOn } from './signon.js';
 import { mlJobs } from './mljobs.js';
-import { demoSetup, ensureEdgeCollector } from './demo.js';
+import { demoSetup, edgeKey, ensureEdgeCollector } from './demo.js';
 
 const config = loadConfig();
 const sql = connect(config.DATABASE_URL, { role: config.DB_APP_ROLE });
@@ -18,7 +18,7 @@ const master = sqlMaster(md, process.env.MASTER_SCHEMA ?? 'report');
 const app = await buildApp({ sql, signOn, master, ml, logger: true, cookieSecure: config.COOKIE_SECURE, displayTz: config.DISPLAY_TZ });
 await app.listen({ port: config.PORT, host: config.HOST });
 // The bundled collector (plant-edge service) authenticates with HISTORIAN_EDGE_KEY from the installation's secrets.
-await ensureEdgeCollector(sql, process.env.HISTORIAN_EDGE_KEY);
+await ensureEdgeCollector(sql, await edgeKey());
 const demo = process.env.HISTORIAN_DEMO === '1'
   ? [{ name: 'demo.setup', everyMs: 60_000, run: () => demoSetup(sql, master, ml, (m) => app.log.info(m)) }] : [];
 const jobs = config.JOBS === 'on'

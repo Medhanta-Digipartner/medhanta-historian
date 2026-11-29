@@ -29,6 +29,7 @@ const devSignOn: SignOn = {
   exchange: async (code) => who(code),
   refresh: async (t) => who(t),
   logoutUrl: () => '/',
+  verifyLogoutToken: async () => { throw new Error('dev stand-in: no back-channel logout'); },
 };
 const env = process.env;
 const sql = connect(env.DATABASE_URL!);

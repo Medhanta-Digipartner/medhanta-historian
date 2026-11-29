@@ -41,6 +41,8 @@ export function fakeSignOn(): SignOn {
   return {
     authUrl: ({ state, loginHint }) => `/cb?${new URLSearchParams({ state, code: loginHint ?? '' })}`,
     exchange: async (code) => who(code), refresh: async (t) => who(t), logoutUrl: () => '/',
+    // the stand-in accepts a token 'logout:<login>' (the real check is tested on checkLogoutClaims)
+    verifyLogoutToken: async (tok) => { const p = people.get(tok.replace(/^logout:/, '')); if (!tok.startsWith('logout:') || !p) throw new Error('bad'); return { sub: p.sub }; },
   };
 }
 

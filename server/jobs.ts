@@ -78,9 +78,10 @@ export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: nu
       const worse = (a: number, b: number) => (direction === 'hi' ? Math.max(a, b) : Math.min(a, b));
       // the latest alarm of this kind that touches the window: rows up to its start (open) or its end (closed) are done
       const [o] = await sql<(Open & { end_ts: Date | null })[]>`select id::int, start_ts, end_ts, worst from alarms where tag_id = ${l.tag_id}
-        and level = ${level} and direction = ${direction} and (end_ts is null or end_ts > ${look}) order by start_ts desc limit 1`;
+        and level = ${level} and direction = ${direction} and (end_ts is null or end_ts > ${look})
+        ${history ? sql`and start_ts < ${new Date(history.fromMs)}` : sql``} order by start_ts desc limit 1`;
       let cur: Open | null = o && !o.end_ts ? o : null;
-      const doneUntil = o ? (o.end_ts ?? o.start_ts) : null;
+      let doneUntil = o ? (o.end_ts ?? o.start_ts) : null;
       let breach: { start: Date; worst: number } | null = null;
       let inside: Date | null = null;
       for (const r of rows) {
@@ -96,9 +97,11 @@ export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: nu
             const [a] = await sql<{ id: number }[]>`insert into alarms (tag_id, limit_version, level, direction, limit_value, start_ts, worst)
               values (${l.tag_id}, ${l.version}, ${level}, ${direction}, ${lim}, ${breach.start}, ${breach.worst})
               on conflict (tag_id, level, direction, start_ts) do nothing returning id::int`;
-            const [row] = a ? [a] : await sql<{ id: number }[]>`select id::int from alarms where tag_id = ${l.tag_id} and level = ${level}
-              and direction = ${direction} and start_ts = ${breach.start} and end_ts is null`;
-            cur = row ? { id: row.id, start_ts: breach.start, worst: breach.worst } : null;
+            // already there (a second pass over the same data, e.g. history and live): follow it, or skip to its end
+            const [row] = a ? [{ ...a, end_ts: null as Date | null }] : await sql<{ id: number; end_ts: Date | null }[]>`select id::int, end_ts from alarms
+              where tag_id = ${l.tag_id} and level = ${level} and direction = ${direction} and start_ts = ${breach.start}`;
+            cur = row && !row.end_ts ? { id: row.id, start_ts: breach.start, worst: breach.worst } : null;
+            if (row?.end_ts) doneUntil = row.end_ts;
             if (a) changes++;
             breach = null;
           }
