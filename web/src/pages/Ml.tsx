@@ -51,9 +51,9 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
 
       <div className="grid2">
         <div className="card">
-          <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><h2>Tags that matter</h2>
+          <div className="card-head"><h2>Tags that matter</h2>
             {can(me, 'historian.model.train') && <button disabled={!!busy} onClick={() => run('imp', () => post('/api/ml/importance', { machineId: machine, days: 30 }))}>{busy === 'imp' ? 'Ranking ...' : 'Rank again (30 days)'}</button>}</div>
-          {!imp?.importance && <p className="muted">Not ranked yet.</p>}
+          {!imp?.importance && <p className="muted">{can(me, 'historian.model.train') ? 'Not ranked yet: press Rank.' : 'Not ranked yet (an engineer runs the ranking).'}</p>}
           {imp?.importance && <>
             <p className="muted small">Ranked {when(imp.createdAt)} from {imp.importance.events} stops and alarms. Score = alive (the signal moves) + relation to stops/alarms (mutual information)
               + tree-model importance{imp.importance.model_auc != null ? ` (model AUC ${imp.importance.model_auc.toFixed(2)})` : ''}.</p>
@@ -112,9 +112,9 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
   const maxBar = Math.max(...bars.map((b) => b.v), 1e-9);
   return (
     <div className="card">
-      <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><h2>Anomaly detection</h2>
+      <div className="card-head"><h2>Anomaly detection</h2>
         <div className="pill-row">{[1, 7, 30].map((d) => <button key={d} className={days === d ? 'on' : ''} onClick={() => setDays(d)}>{d}d</button>)}</div></div>
-      {!model && <p className="muted">No model yet. Train one on a normal period.</p>}
+      {!model && <p className="muted">{can(me, 'historian.model.train') ? 'No model yet. Train one on a normal period below.' : 'No model yet. An engineer trains one on a normal period; you approve it here.'}</p>}
       {model && <>
         <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">v{model.version}, normal period {when(model.from)} – {when(model.to)}{model.params.byProduct ? ', one model per product' : ''}</span></div>
         {series.length > 0 && <Chart series={series} height={240} lines={[{ value: 1, color: '#c0352b', label: 'limit (99 %)' }]}
@@ -145,7 +145,7 @@ function PdmCard({ model, approveBtn }: { model: Model; approveBtn: (m: Model) =
     ...(r.curve ? [{ label: 'trend + forecast', t: r.curve.t, v: r.curve.value, color: '#6b46c1', dash: true }] : [])] : [];
   return (
     <div className="card">
-      <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
+      <div className="card-head"><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
       {err && <p className="error small">{err}</p>}
       {r && <p style={{ margin: 0 }}>{r.rul_days != null ? <>Remaining life about <b>{num(r.rul_days)} days</b>{r.rul_range_days ? ` (10–90 %: ${num(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : num(r.rul_range_days[1])} days)` : ''}</>
         : r.status === 'alarm' ? <b>At or past the failure threshold.</b> : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}

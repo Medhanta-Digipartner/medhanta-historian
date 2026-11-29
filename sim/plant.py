@@ -80,7 +80,8 @@ class TabletPress(Machine):
     STATES = {0: "stopped", 1: "running", 2: "fault", 3: "changeover"}
     STATIONS = 36
 
-    def __init__(self, name="PRESS-01", seed=1, faults=None, t0=0.0, products=("PARA500", "MET850")):
+    def __init__(self, name="PRESS-01", seed=1, faults=None, t0=0.0, products=("PARA500", "MET850"), changeover_min=(25.0, 45.0),
+                 cleaning_min=90.0, start_running=False):
         super().__init__(name, seed, faults or [])
         self.products = products
         self.good = 0.0
@@ -90,8 +91,9 @@ class TabletPress(Machine):
         self.product = products[0]
         self.batch_start = t0
         self.batch_len = 6 * HOUR
+        self.changeover_min, self.cleaning_min = changeover_min, cleaning_min
         self.state = 3
-        self.state_until = t0 + 20 * 60
+        self.state_until = t0 if start_running else t0 + 20 * 60
         self.density = 1.0
         self.speed = 0.0
         self.batches: list[dict] = []   # batch context (start, end, id, product) = what TrueBatch would hold
@@ -128,7 +130,8 @@ class TabletPress(Machine):
                 self.batch_id = ""
                 cleaning = 2 <= hour < 4 and self.rng.random() < 0.6
                 self.state = 0 if cleaning else 3
-                self.state_until = t + (90 * 60 if cleaning else (25 + self.rng.uniform(0, 20)) * 60)
+                lo, hi = self.changeover_min
+                self.state_until = t + (self.cleaning_min * 60 if cleaning else (lo + self.rng.uniform(0, hi - lo)) * 60)
             elif self.rng.random() < dt / (30 * HOUR):  # random short stop (minor, ~1/30h)
                 self.state = 2
                 self.stops.append({"start": t, "end": None, "reason": "minor stop"})
@@ -175,7 +178,7 @@ class TabletPress(Machine):
             "TabletWeight": round(max(weight, 0), 2), "FillDepth": round(fill if running else 0.0, 3),
             "MotorCurrent": round(max(current, 0), 2), "Running": running, "State": self.state,
             "GoodCount": int(self.good), "RejectCount": int(self.reject),
-            "BatchId": self.batch_id, "Product": self.product if running else "",
+            "BatchId": self.batch_id, "Product": self.product,
         }
 
 

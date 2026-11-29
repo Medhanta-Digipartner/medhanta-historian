@@ -109,7 +109,7 @@ export function PressMimic({ v, onPick, batch }: { v: Values; onPick?: (t: LiveT
       <Val x={712} y={346} t={v.GoodCount} label="Good tablets" w={150} onPick={onPick} />
       <Val x={712} y={392} t={v.RejectCount} label="Rejected" w={150} onPick={onPick} />
       {v.RejectRate_pct && <Val x={560} y={392} t={v.RejectRate_pct} label="Reject rate (calc)" w={140} onPick={onPick} />}
-      <g transform="translate(20,44)"><text fontSize="12" fill="#666b73">Batch <tspan fontWeight="700" fill="#2b2b2b">{batch?.batchNo ?? v.BatchId?.text ?? '-'}</tspan>
+      <g transform="translate(20,44)"><text fontSize="12" fill="#666b73">Batch <tspan fontWeight="700" fill="#2b2b2b">{batch?.batchNo || v.BatchId?.text || (state === 'changeover' ? 'none (changeover)' : '-')}</tspan>
         {'  '}Product <tspan fontWeight="700" fill="#2b2b2b">{batch?.product ?? v.Product?.text ?? '-'}</tspan></text></g>
     </Frame>
   );

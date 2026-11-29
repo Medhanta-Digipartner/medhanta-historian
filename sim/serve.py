@@ -29,14 +29,22 @@ log = logging.getLogger("sim")
 
 def demo_faults(now: float) -> list[Fault]:
     """Compressed-time faults so the live demo shows warnings within hours, not weeks."""
-    m = 60.0
-    return [
-        Fault("PUMP-07", "bearing_wear", now + 20 * m, 6 * 3600, None, 1.0, failure_at=now + 20 * m + 6 * 3600),
-        Fault("PRESS-01", "punch_wear", now + 40 * m, 8 * 3600, None, 1.0, failure_at=now + 40 * m + 8 * 3600),
-        Fault("AHU-03", "filter_clog", now + 30 * m, 5 * 3600, None, 1.0, failure_at=now + 30 * m + 4 * 3600),
-        Fault("PRESS-01", "feeder_starvation", now + 90 * m, 300, now + 110 * m, 0.8),
-        Fault("AHU-03", "particle_burst", now + 70 * m, 0, now + 80 * m, 0.9),
-    ]
+    # A 12-hour cycle repeated for 30 days, so a demo always has something going on: short excursions every few
+    # hours (particles, humidity, feeder) and wear that builds up for hours and is then "repaired".
+    m, h = 60.0, 3600.0
+    out: list[Fault] = []
+    for k in range(60):
+        b = now + k * 12 * h
+        out += [
+            Fault("AHU-03", "particle_burst", b + 40 * m, 0, b + 52 * m, 0.9),
+            Fault("PRESS-01", "feeder_starvation", b + 3 * h, 300, b + 3 * h + 25 * m, 0.8),
+            Fault("AHU-03", "humidifier_fail", b + 6 * h, h, b + 9 * h, 1.0),
+            Fault("PUMP-07", "bearing_wear", b + 1 * h, 9 * h, b + 11 * h, 1.0, failure_at=b + 10 * h),
+            Fault("PRESS-01", "punch_wear", b, 10 * h, b + 11.5 * h, 1.0, failure_at=b + 10 * h),
+        ]
+        if k % 2 == 0:
+            out.append(Fault("AHU-03", "filter_clog", b + 2 * h, 18 * h, b + 22 * h, 1.0, failure_at=b + 16 * h))
+    return out
 
 
 class FaultFile:
@@ -235,7 +243,9 @@ class SparkplugNode:
 async def main(args):
     now = time.time()
     faults = demo_faults(now) if args.demo else []
-    press = TabletPress("PRESS-01", 21, [f for f in faults if f.machine == "PRESS-01"], t0=now)
+    # demo: the press runs most of the time (short changeovers), starting with a batch at once
+    press = TabletPress("PRESS-01", 21, [f for f in faults if f.machine == "PRESS-01"], t0=now,
+                        **({"changeover_min": (8.0, 12.0), "cleaning_min": 30.0, "start_running": True} if args.demo else {}))
     ahu = CleanRoomAHU("AHU-03", 22, [f for f in faults if f.machine == "AHU-03"])
     pump = UtilityPump("PUMP-07", 23, [f for f in faults if f.machine == "PUMP-07"])
     ff = FaultFile(args.faults, [press, ahu, pump])

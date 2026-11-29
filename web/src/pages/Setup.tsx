@@ -10,7 +10,7 @@ interface Conn { id: number; collectorId: number; name: string; kind: string; en
   state: string | null; since: string | null; lastError: string | null; lastValueAt: string | null; detail: Record<string, unknown> | null; tags: number; lastSample: string | null }
 interface Tag { id: number; name: string; connectionId: number | null; sourceRef: string | null; machineId: number | null; group: string; description: string; unit: string;
   dataType: string; kind: string; expression: string | null; scanMs: number; deadband: number; deadbandPct: boolean; rawDays: number; role: string; active: boolean;
-  limitVersion: number | null; alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null; delayS: number | null;
+  limitVersion: number | null; limitSignatureId: number | null; alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null; delayS: number | null;
   lastTs: string | null; lastValue: number | null; lastText: string | null; lastQuality: number | null }
 interface BrowseItem { ref: string; name: string; path: string; unit: string; dataType: string; description: string; sample: unknown; tag: string | null }
 
@@ -194,7 +194,7 @@ function Tags({ me }: { me: Me }) {
             <div className="muted">{ago(t.lastTs)}</div></td>
           <td className="small">{t.scanMs / 1000} s / {t.deadband ? `${t.deadband}${t.deadbandPct ? ' %' : ''}` : 'any change'}</td>
           <td className="small">{t.role || '-'}</td>
-          <td className="small">{t.limitVersion ? <>{lim(t.alertLo, t.alertHi) || '-'} / {lim(t.actionLo, t.actionHi) || '-'}<div className="muted">v{t.limitVersion}, signed{t.delayS ? `, delay ${t.delayS}s` : ''}</div></> : '-'}</td>
+          <td className="small">{t.limitVersion ? <>{lim(t.alertLo, t.alertHi) || '-'} / {lim(t.actionLo, t.actionHi) || '-'}<div className="muted">v{t.limitVersion}, {t.limitSignatureId ? 'signed' : <span className="v-alert">not signed (demo seed)</span>}{t.delayS ? `, delay ${t.delayS}s` : ''}</div></> : '-'}</td>
           <td className="small">{t.rawDays} d</td>
           <td className="actions-cell">{can(me, 'historian.tag.edit') && <button onClick={() => setEditTag(t)}>Edit</button>}
             {can(me, 'historian.limit.sign') && t.dataType === 'number' && <button onClick={() => setLimTag(t)}>Limits</button>}

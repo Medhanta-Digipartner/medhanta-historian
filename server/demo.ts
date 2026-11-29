@@ -137,14 +137,20 @@ export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefin
 
 /** Once the simulated history is in and summarised: train the models (unapproved) so the ML screens show data. */
 async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void) {
-  const [h] = await sql<{ oldest: Date | null; dirty: number }[]>`select (select min(bucket) from rollup_1h) as oldest, (select count(*)::int from rollup_dirty) as dirty`;
-  if (!h?.oldest || h.dirty > 0 || Date.now() - h.oldest.getTime() < 20 * 86400_000) return;
+  // History summarised = no changed hour left older than 2 h (live data keeps marking the current hours).
+  const [h] = await sql<{ oldest: Date | null; dirty: number }[]>`select (select min(bucket) from rollup_1h) as oldest,
+    (select count(*)::int from rollup_dirty where hour < now() - interval '2 hours') as dirty`;
+  if (!h?.oldest || h.dirty > 0 || Date.now() - h.oldest.getTime() < 20 * 86400_000) {
+    log(`demo: models wait for the history summaries (${h?.dirty ?? '?'} hours left)`);
+    return;
+  }
   const machines = await sql<{ id: number; item_id: string }[]>`select id::int, item_id::text from machines`;
   for (const m of machines) {
     const have = new Set((await sql<{ kind: string }[]>`select distinct kind from models where machine_id = ${m.id}`).map((r) => r.kind));
     const sim = await simOf(sql, m.id);
     if (!sim) continue;
     const from = h.oldest, to = new Date();
+    if (['importance', 'mspc', 'pdm'].every((k) => have.has(k)) && (sim !== 'press' || have.has('golden'))) continue;
     try {
       if (!have.has('importance')) {
         const d = await machineData(sql, m.id, new Date(Date.now() - 30 * 86400_000), to, 300);

@@ -46,7 +46,7 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
       <h1>Batches</h1>
       <div className="row"><select value={machine ?? ''} onChange={(e) => setMachine(Number(e.target.value))}>{machines.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}</select>
         <span className="muted small" style={{ alignSelf: 'center' }}>Batches come from the machine's batch-id tag (start when a batch number appears, end when it changes).</span></div>
-      <div className="split">
+      <div className="split wide-right">
         <div>
           <div className="card">
             <div className="row" style={{ margin: 0 }}><h2 style={{ flex: 1 }}>Overlay</h2>
@@ -75,7 +75,7 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
           <div className="table-wrap" style={{ maxHeight: 640, overflow: 'auto' }}><table className="register"><thead><tr><th></th><th>Batch</th><th>Start</th><th>Length</th><th></th></tr></thead><tbody>
             {batches.map((b) => <tr key={b.id}>
               <td><input type="checkbox" checked={sel.includes(b.id)} onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id].slice(-12)))} /></td>
-              <td><b>{b.batchNo}</b><div className="muted small">{b.product}{!b.end ? ' · running' : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small">{dur(b.durationS)}</td>
+              <td><b className="bn">{b.batchNo}</b><div className="muted small">{b.product}{!b.end ? ' · running' : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small">{dur(b.durationS)}</td>
               <td className="actions-cell compact"><button onClick={() => compare(b)}>Golden</button><a className="button" href={`#/reports?batch=${b.id}`}>Report</a></td></tr>)}
           </tbody></table></div>
         </div>

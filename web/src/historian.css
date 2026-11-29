@@ -50,3 +50,13 @@
 /* grid children may shrink below their content (charts size themselves to their box) */
 .split > *, .grid2 > *, .grid3 > *, .card { min-width: 0; }
 .actions-cell.compact button, .actions-cell.compact a.button { min-height: 32px; padding: 4px 10px; font-size: .82rem; }
+
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .8rem; color: var(--muted); margin-top: 4px; }
+.chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.chart-readout { min-height: 1.2em; font-size: .8rem; color: var(--fg); font-variant-numeric: tabular-nums; }
+.split.wide-right { grid-template-columns: minmax(0, 1.5fr) minmax(430px, 1fr); }
+td .bn { white-space: nowrap; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.card-head button { min-height: 34px; padding: 4px 12px; font-size: .86rem; }
+.diff { font-size: .82rem; display: grid; gap: 2px; min-width: 320px; }
+.diff b { font-weight: 600; }

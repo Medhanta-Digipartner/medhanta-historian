@@ -20,14 +20,29 @@ export async function series(sql: Sql, tagId: number, from: Date, to: Date, forc
     const rows = await sql<{ t: number; v: number | null; x: string | null; q: number }[]>`
       select extract(epoch from ts)::float8 as t, value as v, text_value as x, quality as q from samples
       where tag_id = ${tagId} and ts >= ${from} and ts <= ${to} order by ts limit 200000`;
-    return { tagId, source, t: rows.map((r) => r.t), v: rows.map((r) => (r.q === 2 ? null : r.v)), q: rows.map((r) => r.q),
-      ...(rows.some((r) => r.x != null) ? { text: rows.map((r) => r.x) } : {}) };
+    return breakGaps({ tagId, source, t: rows.map((r) => r.t), v: rows.map((r) => (r.q === 2 ? null : r.v)), q: rows.map((r) => r.q),
+      ...(rows.some((r) => r.x != null) ? { text: rows.map((r) => r.x) } : {}) }, RAW_GAP_S);
   }
   const table = source === '1m' ? sql`rollup_1m` : sql`rollup_1h`;
   const rows = await sql<{ t: number; v: number | null; lo: number | null; hi: number | null }[]>`
     select extract(epoch from bucket)::float8 as t, avg as v, min as lo, max as hi from ${table}
     where tag_id = ${tagId} and bucket >= ${from} and bucket <= ${to} order by bucket`;
-  return { tagId, source, t: rows.map((r) => r.t), v: rows.map((r) => r.v), lo: rows.map((r) => r.lo), hi: rows.map((r) => r.hi) };
+  return breakGaps({ tagId, source, t: rows.map((r) => r.t), v: rows.map((r) => r.v), lo: rows.map((r) => r.lo), hi: rows.map((r) => r.hi) },
+    source === '1m' ? RAW_GAP_S + 60 : 2 * 3600);
+}
+
+// The collector stores a value at least every 10 minutes while connected (deadband or not), so a longer gap means no
+// data (collector or machine off). The trend shows a break there instead of drawing a line across it.
+const RAW_GAP_S = 11 * 60;
+function breakGaps(s: Series, maxGap: number): Series {
+  const out: Series = { ...s, t: [], v: [], ...(s.lo ? { lo: [], hi: [] } : {}), ...(s.q ? { q: [] } : {}), ...(s.text ? { text: [] } : {}) };
+  for (let i = 0; i < s.t.length; i++) {
+    if (i > 0 && s.t[i]! - s.t[i - 1]! > maxGap) {
+      out.t.push(s.t[i - 1]! + 1); out.v.push(null); out.lo?.push(null); out.hi?.push(null); out.q?.push(2); out.text?.push(null);
+    }
+    out.t.push(s.t[i]!); out.v.push(s.v[i]!); out.lo?.push(s.lo![i]!); out.hi?.push(s.hi![i]!); out.q?.push(s.q![i]!); out.text?.push(s.text![i]!);
+  }
+  return out;
 }
 
 /** Step-wise time-weighted statistics of one tag over a window from raw data (good values only). */
@@ -157,8 +172,8 @@ async function report(sql: Sql, master: Master, from: Date, to: Date, machineId:
   for (const t of tags) {
     const st = await windowStats(sql, t.id, from, to);
     const out = await timeOutside(sql, t.id, from, to);
-    const [lim] = await sql`select alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi", version
-      from current_limits where tag_id = ${t.id}`;
+    const [lim] = await sql`select alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi", version,
+      signature_id is not null as signed from current_limits where tag_id = ${t.id}`;
     rows.push({ tagId: t.id, name: t.name, unit: t.unit, description: t.description, machineId: t.machine_id, ...st,
       alertS: out.alert_s, actionS: out.action_s, gapS: out.gap_s, limits: lim ?? null });
   }

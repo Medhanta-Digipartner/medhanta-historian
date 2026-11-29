@@ -38,7 +38,7 @@ body { margin: 0; background: var(--bg); color: var(--fg); }
 h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.01em; margin: 8px 0 18px; }
 h2 { font-size: 1.2rem; font-weight: 650; margin: 0; }
 h3 { font-size: 1.02rem; font-weight: 650; margin: 16px 0 6px; }
-.page { max-width: 1240px; margin: 0 auto; padding: 24px 20px 48px; }
+.page { max-width: 1320px; margin: 0 auto; padding: 24px 20px 48px; }
 .narrow { max-width: 460px; }
 main.page > h2 { margin: 26px 0 10px; }
 
@@ -218,7 +218,6 @@ table.audit td { font-size: 0.92rem; }
   table { display: block; overflow-x: auto; }
 }
 /* The breakdown register uses the full screen width. */
-.page:has(table.register) { max-width: 1680px; }
 table.register { font-size: 0.86rem; }
 
 /* Register OP-01: working-copy banner on every screen. */

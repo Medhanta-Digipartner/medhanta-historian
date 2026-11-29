@@ -1,5 +1,25 @@
 import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
+import { TZ } from '../fmt.js';
+
+// The app's date style everywhere (29 Nov, 18:36), in the plant's time zone.
+const fDay = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
+const fTime = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false });
+const fSec = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const stamp = (s: number) => `${fDay.format(s * 1000)}, ${fTime.format(s * 1000)}`;
+function timeTicks(splits: number[]) {
+  const span = splits.length > 1 ? splits[splits.length - 1]! - splits[0]! : 0;
+  let lastDay = '';
+  return splits.map((s) => {
+    const d = fDay.format(s * 1000);
+    if (span > 3 * 86400) return d;
+    const t = span < 600 ? fSec.format(s * 1000) : fTime.format(s * 1000);
+    const out = d !== lastDay ? `${t}\n${d}` : t;
+    lastDay = d;
+    return out;
+  });
+}
+const hours = (v: number) => `${(v / 3600).toFixed(1)} h`;
 
 // Time-series chart (uPlot: small and fast). Drag to zoom, double-click to reset. Optional min/max band per series,
 // horizontal limit lines, and shaded time ranges (alarms, batches).
@@ -33,6 +53,7 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
   onZoom?: (from: number, to: number) => void; onPick?: (t: number) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const readout = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
   useEffect(() => {
     if (!ref.current) return;
@@ -56,25 +77,43 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
         c.fillStyle = r.color;
         c.fillRect(Math.max(x0, u.bbox.left), u.bbox.top, Math.max(1, Math.min(x1, u.bbox.left + u.bbox.width) - Math.max(x0, u.bbox.left)), u.bbox.height);
       }
-      for (const l of lines) {
+      const used: number[] = [];
+      const step = 14 * devicePixelRatio;
+      for (const l of [...lines].sort((a, b) => b.value - a.value)) {
         const y = u.valToPos(l.value, l.axis === 1 ? 'y2' : 'y', true);
         if (y < u.bbox.top || y > u.bbox.top + u.bbox.height) continue;
+        let ty = y - 4;                                  // move a label up or down until it does not touch another
+        for (let k = 0; used.some((p) => Math.abs(p - ty) < step) && k < 8; k++) ty = k % 2 ? y - 4 - step * Math.ceil((k + 1) / 2) : y - 4 + step * Math.ceil((k + 1) / 2);
+        used.push(ty);
         c.strokeStyle = l.color; c.setLineDash([5, 4]); c.lineWidth = 1.2;
         c.beginPath(); c.moveTo(u.bbox.left, y); c.lineTo(u.bbox.left + u.bbox.width, y); c.stroke();
-        c.fillStyle = l.color; c.font = `${11 * devicePixelRatio}px system-ui`; c.textAlign = 'right'; c.fillText(l.label, u.bbox.left + u.bbox.width - 6, y - 4);
+        c.fillStyle = l.color; c.font = `${11 * devicePixelRatio}px system-ui`; c.textAlign = 'right'; c.fillText(l.label, u.bbox.left + u.bbox.width - 6, ty);
       }
       c.restore();
     };
     const opts: uPlot.Options = {
       width: ref.current.clientWidth, height, series: s, bands,
       scales: { x: { time: xIsTime }, y: { auto: true }, ...(twoAxes ? { y2: { auto: true } } : {}) },
-      axes: [{ stroke: '#666b73', grid: { stroke: '#f0ece9' }, ...(xIsTime ? {} : { values: (_u, v) => v.map((x) => `${(x / 3600).toFixed(1)} h`) }) },
+      axes: [{ stroke: '#666b73', grid: { stroke: '#f0ece9' }, size: 46, values: (_u, v) => (xIsTime ? timeTicks(v) : v.map(hours)) },
         { stroke: '#666b73', grid: { stroke: '#f0ece9' }, size: 60 }, ...(twoAxes ? [{ scale: 'y2', side: 1, stroke: '#666b73', grid: { show: false }, size: 60 } as uPlot.Axis] : [])],
       cursor: { drag: { x: true, y: false } },
-      legend: { live: true },
-      tzDate: (ts) => uPlot.tzDate(new Date(ts * 1000), 'Asia/Kolkata'),
+      legend: { show: false },
       hooks: {
         draw: [drawExtras],
+        // hover read-out (time + each value) instead of uPlot's legend table
+        setCursor: [(u) => {
+          const el = readout.current;
+          if (!el) return;
+          const i = u.cursor.idx;
+          if (i == null) { el.textContent = ''; return; }
+          const x = (u.data[0] as number[])[i]!;
+          const parts = series.map((sr) => {
+            const col = s.findIndex((q) => q.label === sr.label);
+            const v = (u.data[col] as (number | null)[])[i];
+            return `${sr.label}: ${v == null ? '-' : `${+v.toPrecision(5)}${sr.unit ? ' ' + sr.unit : ''}`}`;
+          });
+          el.textContent = `${xIsTime ? stamp(x) : hours(x)}  ·  ${parts.join('  ·  ')}`;
+        }],
         setSelect: [(u) => {
           if (u.select.width > 5 && onZoom) {
             onZoom(u.posToVal(u.select.left, 'x'), u.posToVal(u.select.left + u.select.width, 'x'));
@@ -92,7 +131,13 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
     ro.observe(el);
     return () => { ro.disconnect(); el.removeEventListener('click', click); plot.current?.destroy(); plot.current = null; };
   }, [series, lines, ranges, height, xIsTime]);
-  return <div ref={ref} className="chart-box" />;
+  return (
+    <div>
+      <div ref={ref} className="chart-box" />
+      <div className="chart-legend">{series.map((s) => <span key={s.label}><i style={{ background: s.color }} />{s.label}</span>)}</div>
+      <div ref={readout} className="chart-readout" />
+    </div>
+  );
 }
 
 /** Tiny inline sparkline (SVG) for live tiles. */

@@ -30,8 +30,8 @@ export function Alarms({ me }: { me: Me }) {
       <div className="subtabs">{(['unacked', 'open', 'all'] as const).map((s) =>
         <button key={s} className={state === s ? 'on' : ''} onClick={() => setState(s)}>{{ unacked: 'To acknowledge', open: 'Active now', all: 'All' }[s]}</button>)}</div>
       {err && <p className="error">{err}</p>}
-      <p className="muted small">An alarm opens when a good value stays past a signed limit for the tag's delay, and closes when the value is back inside.
-        Action alarms are acknowledged with an e-signature.</p>
+      <p className="muted small">An alarm opens when a good value stays past the tag's current limit for its delay, and closes when the value is back inside.
+        Limits are approved with an e-signature (Set-up shows any that are not). Action alarms are acknowledged with an e-signature.</p>
       <div className="table-wrap"><table><thead><tr><th>Tag</th><th>Level</th><th>Started</th><th>Duration</th><th>Worst / limit</th><th>Acknowledged</th><th></th></tr></thead>
         <tbody>{rows.map((a) => (
           <tr key={a.id} className={a.level === 'action' && !a.end ? 'breakdown' : ''}>
