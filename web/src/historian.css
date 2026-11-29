@@ -60,3 +60,15 @@ td .bn { white-space: nowrap; }
 .card-head button { min-height: 34px; padding: 4px 12px; font-size: .86rem; }
 .diff { font-size: .82rem; display: grid; gap: 2px; min-width: 320px; }
 .diff b { font-weight: 600; }
+.readings table { font-size: .84rem; }
+.readings th { position: sticky; top: 0; z-index: 1; text-transform: none; letter-spacing: 0; font-size: .78rem; white-space: nowrap; }
+.readings th .unit { font-weight: 400; color: var(--muted); font-size: .72rem; }
+.readings td, .readings th { padding: 6px 9px; }
+.readings td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.readings td.st-alert { background: #fff6d6; color: #8a6100; font-weight: 600; }
+.readings td.st-action { background: #fdebe9; color: var(--bad); font-weight: 700; }
+.readings td.held { color: #9aa1ab; font-style: italic; }
+.readings { max-height: 70vh; overflow: auto; }
+.flag-q { display: inline-block; margin-left: 3px; font-size: .72rem; font-weight: 700; color: #b7791f; }
+.flag-q.bad { color: var(--bad); }
+@media print { .readings { max-height: none; overflow: visible; } .readings table { font-size: 9pt; } }

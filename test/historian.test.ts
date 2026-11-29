@@ -195,3 +195,19 @@ describe('bundled collector, demo flag, published views', () => {
     expect(cols.map((c) => c.table_name).sort()).toEqual(expect.arrayContaining(['batch_v1', 'excursion_v1', 'finding_v1', 'tag_hourly_v1', 'tag_v1']));
   });
 });
+
+describe('readings table', () => {
+  it('gives readings per interval, newest first, with averages from the summaries and spot values from the raw data', async () => {
+    const from = new Date(Date.now() - 3600_000).toISOString(), to = new Date().toISOString();
+    const avg = (await call(t.app, op, 'GET', `/api/readings?machineId=${machineId}&from=${from}&to=${to}&interval=1m&mode=avg&size=100`)).json();
+    expect(avg.tags.map((x: { name: string }) => x.name)).toContain('PUMP-07.VibRMS');
+    expect(new Date(avg.rows[0].t).getTime()).toBeGreaterThan(new Date(avg.rows[1].t).getTime());
+    const raw = (await call(t.app, op, 'GET', `/api/readings?machineId=${machineId}&from=${from}&to=${to}&interval=raw`)).json();
+    expect(raw.total).toBeGreaterThan(0);
+    const vib = raw.tags.find((x: { name: string }) => x.name === 'PUMP-07.VibRMS').id;
+    const cells = raw.rows.map((r: { cells: Record<string, { v: number | null; q: number; held: boolean }> }) => r.cells[vib]).filter(Boolean);
+    expect(cells.some((c: { held: boolean }) => !c.held)).toBe(true);
+    expect(cells.some((c: { q: number }) => c.q === 2)).toBe(true);      // the bad-quality value is flagged, not hidden
+    expect((await call(t.app, op, 'GET', `/api/readings?from=${to}&to=${from}`)).statusCode).toBe(400);
+  });
+});

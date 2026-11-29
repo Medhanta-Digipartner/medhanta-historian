@@ -120,6 +120,73 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     return { machine, tags, batch: batch ?? null, findings, alarms, connections: conn, now: new Date() };
   });
 
+  // ---- readings (logsheet) ----
+  // A table of readings at regular times, newest first, paged. interval raw = every stored value (other tags held at
+  // their last value, marked); 1m / 15m / 1h = either the average over the interval (from the rollups, with min/max and
+  // a flag when bad values were in it) or the spot reading at the end of each interval (last value at that time).
+  app.get('/api/readings', { preHandler: requirePermission() }, async (req, reply) => {
+    const q = z.object({ machineId: z.coerce.number().int().optional(), tags: z.string().regex(/^\d+(,\d+){0,19}$/).optional(),
+      from: z.coerce.date(), to: z.coerce.date(), interval: z.enum(['raw', '1m', '15m', '1h']).default('15m'), mode: z.enum(['avg', 'spot']).default('avg'),
+      page: z.coerce.number().int().min(0).default(0), size: z.coerce.number().int().min(10).max(500).default(100) }).safeParse(req.query);
+    if (!q.success || q.data.to <= q.data.from) return reply.code(400).send({ error: 'invalid', problems: ['Pick a machine or tags and a period.'] });
+    const d = q.data;
+    const tags = await sql<{ id: number; name: string; unit: string; kind: string }[]>`
+      select id, name, unit, kind from tags where active and data_type <> 'text'
+        and ${d.tags ? sql`id = any(${d.tags.split(',').map(Number)})` : d.machineId ? sql`machine_id = ${d.machineId} and role not in ('batch_id', 'product')` : sql`false`}
+      order by name limit 20`;
+    if (!tags.length) return { tags: [], rows: [], total: 0 };
+    const ids = tags.map((t) => t.id);
+    const limits = await sql`select tag_id as "tagId", alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi",
+      version, signature_id is not null as signed from current_limits where tag_id = any(${ids})`;
+    const from = d.from, to = d.to > new Date() ? new Date() : d.to;
+    type Cell = { v: number | null; q: number | null; min?: number | null; max?: number | null; held?: boolean; n?: number };
+    let times: Date[] = [];
+    let total = 0;
+    if (d.interval === 'raw') {
+      const [c] = await sql<{ n: number }[]>`select count(distinct ts)::int as n from samples where tag_id = any(${ids}) and ts >= ${from} and ts <= ${to}`;
+      total = c!.n;
+      times = (await sql<{ ts: Date }[]>`select distinct ts from samples where tag_id = any(${ids}) and ts >= ${from} and ts <= ${to}
+        order by ts desc offset ${d.page * d.size} limit ${d.size}`).map((r) => r.ts);
+    } else {
+      const step = { '1m': 60, '15m': 900, '1h': 3600 }[d.interval] * 1000;
+      const last = Math.floor(to.getTime() / step) * step;            // interval starts, newest first
+      const first = Math.ceil(from.getTime() / step) * step;
+      total = Math.max(0, Math.floor((last - first) / step) + 1);
+      for (let k = d.page * d.size; k < Math.min(total, (d.page + 1) * d.size); k++) times.push(new Date(last - k * step));
+    }
+    const rows: { t: Date; cells: Record<number, Cell> }[] = times.map((t) => ({ t, cells: {} }));
+    if (!times.length) return { tags, limits, rows: [], total, interval: d.interval, mode: d.mode };
+    const iso = times.map((t) => t.toISOString());
+    if (d.interval === 'raw' || d.mode === 'spot') {
+      // spot = the value at that moment: the last stored value at or before it (within a day); exact = stored then
+      const step = d.interval === 'raw' ? 0 : { '1m': 60, '15m': 900, '1h': 3600 }[d.interval];
+      const at = d.interval === 'raw' ? iso : times.map((t) => new Date(Math.min(t.getTime() + step * 1000, to.getTime())).toISOString());
+      const vals = await sql<{ i: number; tag_id: number; value: number | null; quality: number; ts: Date }[]>`
+        select x.i::int, tg.id as tag_id, s.value, s.quality, s.ts
+        from unnest(${at}::timestamptz[]) with ordinality as x(at, i) cross join unnest(${ids}::int[]) as tg(id)
+        join lateral (select value, quality, ts from samples where tag_id = tg.id and ts <= x.at and ts > x.at - interval '1 day'
+                      order by ts desc limit 1) s on true`;
+      for (const v of vals) rows[v.i - 1]!.cells[v.tag_id] = { v: v.quality === 2 ? null : v.value, q: v.quality,
+        ...(d.interval === 'raw' ? { held: v.ts.getTime() !== times[v.i - 1]!.getTime() } : {}) };
+    } else {
+      const lo = new Date(Math.min(...times.map((t) => t.getTime()))), hi = new Date(Math.max(...times.map((t) => t.getTime())) + 3600_000);
+      const vals = d.interval === '1h'
+        ? await sql<{ b: Date; tag_id: number; avg: number | null; min: number | null; max: number | null; n: number; bad: number }[]>`
+            select bucket as b, tag_id, avg, min, max, n, bad_n as bad from rollup_1h where tag_id = any(${ids}) and bucket >= ${lo} and bucket < ${hi}`
+        : await sql<{ b: Date; tag_id: number; avg: number | null; min: number | null; max: number | null; n: number; bad: number }[]>`
+            select date_bin(${d.interval === '1m' ? '1 minute' : '15 minutes'}::interval, bucket, '2000-01-01'::timestamptz) as b, tag_id,
+              sum(avg * n) / nullif(sum(n), 0) as avg, min(min) as min, max(max) as max, sum(n)::int as n, sum(bad_n)::int as bad
+            from rollup_1m where tag_id = any(${ids}) and bucket >= ${lo} and bucket < ${hi} group by 1, 2`;
+      const idx = new Map(times.map((t, i) => [t.getTime(), i]));
+      for (const v of vals) {
+        const i = idx.get(v.b.getTime());
+        if (i == null) continue;
+        rows[i]!.cells[v.tag_id] = { v: v.avg, min: v.min, max: v.max, n: v.n, q: v.n === 0 ? 2 : v.bad > 0 ? 1 : 0 };
+      }
+    }
+    return { tags, limits, rows, total, interval: d.interval, mode: d.interval === 'raw' ? 'spot' : d.mode, from, to };
+  });
+
   // ---- batches ----
   app.get('/api/batches', { preHandler: requirePermission() }, async (req) => {
     const q = z.object({ machineId: z.coerce.number().int().optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);

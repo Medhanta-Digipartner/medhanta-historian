@@ -38,6 +38,7 @@ export function MachinePage({ id }: { id: number; me: Me }) {
         <h1 style={{ margin: 0 }}>{l.machine.code} <span className="muted" style={{ fontWeight: 400, fontSize: '1.1rem' }}>{l.machine.name}</span></h1>
         <div className="row" style={{ margin: 0 }}>
           <a className="button" href={`#/trends?tags=${l.tags.filter((t) => t.kind === 'source' && !t.role).slice(0, 4).map((t) => t.id).join(',')}&range=24h`}>Trends</a>
+          <a className="button" href={`#/readings?machine=${id}`}>Readings table</a>
           <a className="button" href={`#/ml?machine=${id}`}>ML insights</a>
           <a className="button" href={`#/reports?machine=${id}`}>Report</a>
         </div>
