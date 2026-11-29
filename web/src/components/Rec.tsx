@@ -10,7 +10,7 @@ export interface Rec {
   partChanged: boolean; mode: string; action: string; checks: string; effect: string;
   machine?: { code: string; name: string } | null;
   evidence: { signal: string; status: string; value: number | null; baseline: number | null; threshold: number | null; progress_pct: number | null;
-    onset: number | null; rul_days: number | null; rul_range_days: (number | null)[] | null; reset_at: number | null; note: string | null;
+    onset: number | null; rul_days: number | null; rul_range_days: (number | null)[] | null; rate_days?: number | null; reset_at: number | null; note: string | null;
     planned_stop: string | null; effect: string };
 }
 export const PRIO_CHIP: Record<string, string> = { urgent: 'chip-bad', high: 'chip-warn', medium: 'chip-info', low: '' };
@@ -22,7 +22,8 @@ export function why(e: Rec['evidence']) {
   if (e.threshold != null) parts.push(`failure threshold ${num(e.threshold)}`);
   if (e.progress_pct != null) parts.push(`${e.progress_pct} % of the way`);
   if (e.onset) parts.push(`wear started ${when(e.onset * 1000)}`);
-  if (e.rul_days != null) parts.push(`about ${days(e.rul_days)} left${e.rul_range_days ? ` (10–90 %: ${days(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : days(e.rul_range_days[1])})` : ''}`);
+  if (e.rul_days != null) parts.push(`about ${days(e.rul_days)} left${e.rul_range_days ? ` (likely ${days(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : days(e.rul_range_days[1])})` : ''}`);
+  else if (e.rate_days != null) parts.push(`at the current rate about ${days(e.rate_days)} to the threshold (sooner if the wear speeds up)`);
   else if (e.note) parts.push(e.note);
   return parts.join(' · ');
 }

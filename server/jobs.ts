@@ -3,7 +3,8 @@ import { evaluate, inputs, parse, windows, winKey, type Node } from '../shared/e
 import { ingest } from './routes/edge.js';
 
 // Background jobs inside the app process (one app instance per installation):
-//   rollups (30 s), alarms (10 s), calculated tags (5 s tick, each tag at its own scan rate), batches from a
+//   rollups (30 s), alarms (10 s), calculated tags (5 s tick, each tag at its own scan rate; and once over the
+//   inputs' past when the tag is new), batches from a
 //   batch-id tag (30 s), partitions (hourly) and retention (daily). Each job is safe to run again after a restart.
 
 export interface Jobs { stop(): void; runOnce(): Promise<void> }
@@ -180,6 +181,62 @@ export async function runCalcTags(sql: Sql, now = Date.now()): Promise<number> {
   return out.length;
 }
 
+/** A calculated tag made after its inputs had data: computes it over the inputs' past (at most `maxDays`), so its
+ *  trend and reports are not empty before the day it was made. Point formulas only (a window formula over weeks of
+ *  raw data is too heavy for a background job). Adds values before the tag's first value only, never changes one
+ *  (raw data stays append-only); no value where an input has none in the hour before (a gap stays a gap).
+ *  One slice of `sliceDays` per tag per run, newest first, until the start of the inputs. */
+export async function runCalcBackfill(sql: Sql, maxDays = 60, sliceDays = 2, now = Date.now()): Promise<number> {
+  const tags = await sql<CalcTag[]>`select id, name, expression, scan_ms from tags where kind = 'calc' and active`;
+  let n = 0;
+  for (const t of tags) {
+    let ast: Node;
+    try { ast = parse(t.expression); } catch { continue; }
+    if (windows(ast).length) continue;
+    const uses = [...inputs(ast)];
+    const ins = await sql<{ id: number; name: string; scan_ms: number }[]>`select id, name, scan_ms from tags where name = any(${uses})`;
+    if (!uses.length || ins.length < uses.length) continue;
+    const [first] = await sql<{ ts: Date | null }[]>`select min(ts) as ts from samples where tag_id = ${t.id}`;
+    if (!first?.ts) continue;                    // the live job writes the first value; the back-fill works back from it
+    const starts = await sql<{ ts: Date | null }[]>`select (select min(ts) from samples where tag_id = i) as ts from unnest(${ins.map((i) => i.id)}::int[]) i`;
+    if (starts.some((r) => !r.ts)) continue;
+    const step = Math.max(t.scan_ms, 60_000);
+    const floor = Math.max(...starts.map((r) => r.ts!.getTime()), now - maxDays * 86400_000);
+    let end = Math.ceil(first.ts.getTime() / step) * step - step;     // the last grid time before the first value
+    while (end >= floor) {
+      const from = Math.max(floor, end - sliceDays * 86400_000);
+      const rows = await sql<{ tag_id: number; ts: Date; value: number | null; quality: number }[]>`
+        select tag_id, ts, value, quality from samples where tag_id = any(${ins.map((i) => i.id)}::int[])
+          and ts > ${new Date(from - 3600_000)} and ts <= ${new Date(end)} order by ts`;
+      const byId = new Map(ins.map((i) => [i.id, i]));
+      const last = new Map<string, { value: number | null; quality: number; ts: number; scan: number }>();
+      const out: [number, number, number | null, null, 0 | 1 | 2, null][] = [];
+      let k = 0;
+      for (let ts = Math.ceil(from / step) * step; ts <= end; ts += step) {
+        while (k < rows.length && rows[k]!.ts.getTime() <= ts) {
+          const r = rows[k++]!;
+          const i = byId.get(r.tag_id)!;
+          last.set(i.name, { value: r.value, quality: r.quality, ts: r.ts.getTime(), scan: i.scan_ms });
+        }
+        if (uses.some((u) => !last.has(u) || ts - last.get(u)!.ts > 3600_000)) continue;
+        let quality: 0 | 1 | 2 = 0;
+        for (const u of uses) {
+          const p = last.get(u)!;
+          const stale = ts - p.ts > Math.max(3 * p.scan, 600_000 + p.scan);   // same rule as the live job
+          quality = Math.max(quality, p.quality === 2 ? 2 : stale ? 1 : p.quality) as 0 | 1 | 2;
+        }
+        const v = evaluate(ast, (x) => (last.get(x)!.quality === 2 ? null : last.get(x)!.value), () => null);
+        out.push([t.id, ts, v, null, v == null ? 2 : quality, null]);
+      }
+      for (let i = 0; i < out.length; i += 5000) await ingest(sql, null, out.slice(i, i + 5000));
+      n += out.length;
+      if (out.length) break;                     // one slice per run; an empty slice (a gap) goes on to the one before
+      end = from - step;
+    }
+  }
+  return n;
+}
+
 // ------------------------------------------------------------------------------------------- batches from a tag
 /** A machine without TrueBatch: its batch-id tag opens a batch when a value appears and closes it when it changes. */
 export async function runBatchesFromTags(sql: Sql): Promise<number> {
@@ -259,6 +316,7 @@ export function startJobs(sql: Sql, log: (msg: string, e?: unknown) => void, ext
     { name: 'retention', everyMs: 86400_000, run: () => sql`select apply_retention()` },
     { name: 'rollups', everyMs: 15_000, run: () => runRollups(sql, 3000) },
     { name: 'calc', everyMs: 5_000, run: () => runCalcTags(sql) },
+    { name: 'calc-history', everyMs: 20_000, run: () => runCalcBackfill(sql) },
     { name: 'alarms', everyMs: 10_000, run: () => runAlarms(sql) },
     { name: 'batches', everyMs: 30_000, run: () => runBatchesFromTags(sql) },
     ...extra,

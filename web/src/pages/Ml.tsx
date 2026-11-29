@@ -139,7 +139,7 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
 }
 
 function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; approveBtn: (m: Model) => JSX.Element; rec?: Rec; canPlan: boolean; onChange: () => void }) {
-  const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; threshold: number | null; note?: string; onset: number | null;
+  const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; rate_days?: number | null; threshold: number | null; note?: string; onset: number | null;
     series?: { t: number[]; value: (number | null)[] }; reset_at?: number | null; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -158,7 +158,8 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
       <div className="card-head"><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
       {!r && (!err || err === 'busy') && <p className="muted small">Calculating… the ML worker is busy; this card fills in by itself.</p>}
       {err && err !== 'busy' && <p className="error small">{err}</p>}
-      {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{days(r.rul_days)}</b>{r.rul_range_days ? ` (10–90 %: ${days(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : days(r.rul_range_days[1])})` : ''}</>
+      {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{days(r.rul_days)}</b>{r.rul_range_days ? ` (likely ${days(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : days(r.rul_range_days[1])})` : ''}</>
+        : r.rate_days != null ? <>Degrading; at the current rate about <b>{days(r.rate_days)}</b> to the threshold <span className="muted small">(sooner if the wear speeds up; a remaining-life estimate comes at 10 % of the way)</span></>
         : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
         {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}
         {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}

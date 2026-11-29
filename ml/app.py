@@ -160,7 +160,8 @@ def mspc_score(b: dict = Body(...)):
 
 
 def _last_step_down(grid, y, up=True, win=12):
-    """Time of the last repair-like step (12 h median after vs before; drop > 25 % of the range and > 5 robust sd)."""
+    """Time of the last repair-like step (12 h median after vs before; drop > 25 % of the range and > 5 robust sd):
+    the hour of the biggest drop in the last run of hours that pass."""
     y = np.asarray(y, float)
     ok = np.isfinite(y)
     if ok.sum() < 3 * win:
@@ -168,7 +169,7 @@ def _last_step_down(grid, y, up=True, win=12):
     rng = np.nanpercentile(y, 99) - np.nanpercentile(y, 1)
     if not np.isfinite(rng) or rng <= 0:
         return None
-    last = None
+    best, best_drop, prev = None, 0.0, -10
     for i in range(win, len(y) - win):
         a, b = y[i - win:i], y[i:i + win]
         if np.isfinite(a).sum() < win // 2 or np.isfinite(b).sum() < win // 2:
@@ -177,8 +178,29 @@ def _last_step_down(grid, y, up=True, win=12):
         sd = 1.4826 * np.nanmedian(np.abs(b - mb)) + 1e-9
         drop = (ma - mb) if up else (mb - ma)
         if drop > 0.25 * rng and drop > 5 * sd:
-            last = float(grid[i])
-    return last
+            if i - prev > win or drop > best_drop:      # a new step, or a bigger drop within the same one
+                best, best_drop = i, drop
+            prev = i
+    if best is None:
+        return None
+    # pin the hour: the split of the 24 h around it that best fits two flat levels (the window medians above only
+    # place it within a few hours, and hours of the old part in the new baseline would spoil it)
+    lo, hi = max(0, best - win), min(len(y), best + win)
+    w = y[lo:hi]
+    sse = []
+    for j in range(2, len(w) - 1):
+        a, b = w[:j][np.isfinite(w[:j])], w[j:][np.isfinite(w[j:])]
+        sse.append(np.inf if len(a) < 2 or len(b) < 2 else float(np.sum((a - a.mean()) ** 2) + np.sum((b - b.mean()) ** 2)))
+    j = 2 + int(np.argmin(sse)) if sse and np.isfinite(min(sse)) else best - lo
+    return float(grid[lo + j])
+
+
+def _load_corrected(ser):
+    """The signal with the operating load taken out over the whole window, so a product change (a lighter tablet
+    needs less force) does not look like a part change."""
+    if ser.get("cov") is None:
+        return ser["y"]
+    return pdm.load_correct(ser["y"], ser["cov"], np.ones(len(ser["y"]), bool))[0]
 
 
 @app.post("/pdm")
@@ -196,7 +218,7 @@ def pdm_ep(b: dict = Body(...)):
         ser = pdm.prepare(t, tags[sig], run, cov or None, opts.get("stat", "median"))
         # A part replaced: the signal steps DOWN and stays down. Wear is fitted only after the last such step, so a
         # fresh part is not reported as "degrading" because of the old part's wear curve.
-        reset = _last_step_down(ser["grid"], ser["y"], up=opts.get("direction", "up") == "up")
+        reset = _last_step_down(ser["grid"], _load_corrected(ser), up=opts.get("direction", "up") == "up")
         if b.get("reset_after") is not None:          # a part change recorded by a person
             reset = max(float(b["reset_after"]), reset or 0.0)
         if reset is not None:
@@ -205,8 +227,9 @@ def pdm_ep(b: dict = Body(...)):
             tags = {k: v[keep] for k, v in tags.items()}
             cov = {c: tags[c] for c in cov}
             ser = pdm.prepare(t, tags[sig], run, cov or None, opts.get("stat", "median"))
-            span = (t[-1] - t[0]) / 86400 if len(t) else 0
-            opts.setdefault("baseline_days", max(1.0, min(14.0, span / 3)))
+            # baseline = the first day on the new part (the known good state; runs on until it holds 24 running
+            # hours); a longer one would take in the wear of the new part as "normal"
+            opts.setdefault("baseline_days", 1.0)
         r = pdm.analyze(t, tags[sig], series=ser, **opts)
         r["reset_at"] = reset
     except ValueError as e:

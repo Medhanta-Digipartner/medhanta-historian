@@ -120,3 +120,73 @@ def test_api_round_trip(small):
     assert p.status_code == 200 and p.json()["status"] in ("normal", "watch", "insufficient_data")
     bad = c.post("/mspc/score", json={**body, "model": {"kind": "pickle"}})
     assert bad.status_code == 422
+
+
+# ---------------------------------------------------------------- the demo timeline (what the live demo showed)
+def _demo_press(now: float, days: int = 20):
+    """Press history as the demo seeds it (same fault schedule, 60 s steps), as 10-minute means like the app sends."""
+    from sim.plant import demo_schedule
+    t0 = now - days * DAY
+    ts, cols, _ = generate(days, 60.0, t0, 31, 17, demo_schedule(t0, now))
+    p = cols["PRESS-01"]
+    k = ((ts - ts[0]) // 600).astype(int)
+    n = int(k.max()) + 1
+    mean = lambda a: np.bincount(k, weights=np.asarray(a, float), minlength=n) / np.maximum(np.bincount(k, minlength=n), 1)
+    t = ts[0] + np.arange(n) * 600.0
+    return {"t": t.tolist(), "running": (mean(p["Running"]) >= 0.5).astype(float).tolist(),
+            "tags": {"EjectionForce": mean(p["EjectionForce"]).tolist(), "MainForce": mean(p["MainForce"]).tolist()},
+            "signal": "EjectionForce", "covariates": ["MainForce"], "threshold_rel": 0.6, "direction": "up",
+            "stat": "median", "warn_days": 7, "alarm_days": 2}
+
+
+def test_pdm_press_after_part_change_on_the_demo_timeline():
+    """Live demo 29 Nov 18:45 UTC: punches changed 25 Nov 16:48, new wear from 27 Nov 04:48 (crosses +60 % about
+    7 Dec 22:00, 8.1 days on). Before the fix: 'insufficient data' (a product change read as a part change, too
+    few running hours in the baseline) and no recommendation."""
+    import datetime as dt
+    now = dt.datetime(2026, 11, 29, 18, 45, tzinfo=dt.timezone.utc).timestamp()
+    part_change = dt.datetime(2026, 11, 25, 16, 48, tzinfo=dt.timezone.utc).timestamp()
+    r = TestClient(app).post("/pdm", json=_demo_press(now)).json()
+    assert r["status"] in ("watch", "warn"), r["status"]
+    assert abs(r["reset_at"] - part_change) <= 2 * 3600            # the part change, not a product change
+    assert r["correction"]["kind"] == "multiplicative" and abs(r["correction"]["coef"][1] - 0.5) < 0.1
+    assert r["onset"] is not None
+    true_left = 8.1
+    assert r["rul_days"] is not None and true_left / 2.5 < r["rul_days"] < true_left * 2.5
+    lo, hi = r["rul_range_days"]
+    assert lo <= true_left <= (hi if hi is not None else np.inf)      # the range holds the real remaining life
+
+
+def test_pdm_press_rul_tracks_the_wear_a_few_days_on():
+    import datetime as dt
+    now = dt.datetime(2026, 12, 3, 12, tzinfo=dt.timezone.utc).timestamp()     # 4.4 days before the crossing
+    r = TestClient(app).post("/pdm", json=_demo_press(now, 16)).json()
+    assert r["status"] in ("warn", "alarm") and r["rul_days"] is not None
+    assert abs(r["rul_days"] - 4.4) < 2.0
+    lo, hi = r["rul_range_days"]
+    assert lo <= r["rul_days"] <= (hi if hi is not None else np.inf)
+
+
+def test_pdm_ahu_filter_gets_a_time_on_the_demo_timeline():
+    """Live demo 29 Nov 18:45 UTC: FilterDP about 9 % of the way to 350 Pa. Before: 'too early for a time estimate'
+    and no time at all. Now still no remaining-life estimate (too early), but the time at the current rate."""
+    import datetime as dt
+    from sim.plant import demo_schedule
+    now = dt.datetime(2026, 11, 29, 18, 45, tzinfo=dt.timezone.utc).timestamp()
+    days = 20
+    t0 = now - days * DAY
+    ts, cols, _ = generate(days + 16, 60.0, t0, 31, 17, demo_schedule(t0, now + 16 * DAY))   # and the future, for the truth
+    a = cols["AHU-03"]
+    k = ((ts - ts[0]) // 600).astype(int)
+    n = int(k.max()) + 1
+    mean = lambda x: np.bincount(k, weights=np.asarray(x, float), minlength=n) / np.maximum(np.bincount(k, minlength=n), 1)
+    t, dp, run = ts[0] + np.arange(n) * 600.0, mean(a["FilterDP"]), (mean(a["FanRunning"]) >= 0.5).astype(float)
+    past = t <= now
+    r = TestClient(app).post("/pdm", json={"t": t[past].tolist(), "tags": {"FilterDP": dp[past].tolist()}, "running": run[past].tolist(),
+                                           "signal": "FilterDP", "threshold": 350, "direction": "up", "stat": "median"}).json()
+    hourly = np.array([np.median(dp[i:i + 72]) for i in range(len(dp))])            # 12 h median after each point
+    cross = t[np.nonzero((t > now) & (hourly >= 350))[0][0]] + 6 * 3600
+    true_left = (cross - now) / DAY
+    assert r["status"] == "watch" and r["rul_days"] is None
+    assert abs(r["rate_days"] - true_left) < 0.3 * true_left, (r["rate_days"], true_left)
+    assert "current rate" in r["note"]

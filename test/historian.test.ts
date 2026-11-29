@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { addEquipment, call, freshApp, login, person, sign, type TestApp } from './helpers.js';
-import { runAlarms, runBatchesFromTags, runCalcTags, runRollups } from '../server/jobs.js';
+import { runAlarms, runBatchesFromTags, runCalcBackfill, runCalcTags, runRollups } from '../server/jobs.js';
 import { ExprError, evaluate, parse } from '../shared/expr.js';
 import { parseRegisterMap } from '../shared/registers.js';
 
@@ -157,6 +157,22 @@ describe('calculated tags and batches', () => {
     const [aud] = await t.owner`select action from audit_log where object_type = 'tag' and object_id = ${String(r.json().id)}`;
     expect(aud!.action).toBe('tag.calc.add');
   });
+  it('a new calculated tag is filled in over its inputs\' past, before its first value only (append-only)', async () => {
+    const [vib] = await t.owner`select id::int from tags where name = 'PUMP-07.VibRMS'`;
+    const [calc] = await t.owner`select id::int from tags where name = 'PUMP-07.VibX2'`;
+    const base = Math.floor((Date.now() - 3 * 3600_000) / 60_000) * 60_000;
+    await edge('POST', '/edge/v1/samples', { samples: [[vib!.id, base, 1.5, null, 0, null], [vib!.id, base + 30 * 60_000, 2.5, null, 0, null]] });
+    const [before] = await t.owner`select min(ts) as first, count(*)::int as n from samples where tag_id = ${calc!.id}`;
+    const n = await runCalcBackfill(t.sql, 60, 2);
+    expect(n).toBeGreaterThan(0);
+    const at = async (ms: number) => (await t.owner`select value, quality from samples where tag_id = ${calc!.id} and ts = ${new Date(ms)}`)[0];
+    expect((await at(base + 10 * 60_000))!.value).toBeCloseTo(3);          // 2 x the input in force then
+    expect((await at(base + 40 * 60_000))!.value).toBeCloseTo(5);
+    expect((await at(base + 20 * 60_000))!.quality).toBe(1);               // input not refreshed for > 10 min: uncertain
+    const [after] = await t.owner`select count(*)::int as n from samples where tag_id = ${calc!.id} and ts >= ${before!.first}`;
+    expect(after!.n).toBe(before!.n);                                      // nothing at or after the first live value
+    expect(await runCalcBackfill(t.sql, 60, 2)).toBe(0);                   // done: a second run adds nothing
+  });
   it('a batch-id tag opens and closes batches', async () => {
     const r = await call(t.app, eng, 'POST', '/api/tags/import', { connectionId: connId, items: [{ ref: 'Utilities/EDGE/PUMP-07/Batch', name: 'Batch', dataType: 'text' }] });
     const id = r.json().tags[0].id;
@@ -299,5 +315,18 @@ describe('predictive maintenance recommendations', () => {
     expect(acts).toEqual(['maintenance.recommend', 'maintenance.plan', 'maintenance.done']);
     const [v] = await t.owner`select status, part_changed, failure_mode from report.maintenance_recommendation_v1 where recommendation_id = ${id}`;
     expect(v).toMatchObject({ status: 'done', part_changed: true, failure_mode: 'Pump / motor bearing wear' });
+  });
+  it('early in the wear (no remaining-life estimate yet) the recommendation is dated on 30 % of the time at the current rate', async () => {
+    const { recommend } = await import('../server/maintenance.js');
+    const [m] = await t.owner<{ id: number }[]>`insert into models (machine_id, kind, version, params, body) values (${machineId}, 'pdm', 2,
+      ${t.owner.json({ tag: 'FilterDP', threshold: 350, mode: 'filter' } as never)}, '{}') returning id::int`;
+    const w = { id: m!.id, machine_id: machineId, params: { tag: 'FilterDP', threshold: 350, mode: 'filter' } };
+    const id = await recommend(t.sql, w, { status: 'watch', rul_days: null, rate_days: 15, onset: Date.now() / 1000 - 86400, threshold: 350,
+      baseline: { median: 155 }, note: 'degrading; at the current rate about 15 days', series: { t: [1], value: [173] } });
+    const [r] = await t.owner`select priority, due_date::text as due, evidence from maintenance_recs where id = ${id}`;
+    expect(r!.priority).toBe('medium');                                     // not urgent before a real estimate
+    expect(r!.evidence).toMatchObject({ rul_days: null, rate_days: 15 });
+    const days = (new Date(`${r!.due}T12:00:00Z`).getTime() - Date.now()) / 86400_000;
+    expect(days).toBeLessThan(5);                                           // 15 x 30 % = 4.5 days (or a planned stop before)
   });
 });

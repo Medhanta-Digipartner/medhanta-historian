@@ -51,20 +51,20 @@ Tag named first by the contribution plot, per fault kind (test set):
 
 | Signal | Alerts (warn/alarm) | Precision | False alerts / week | Per fault: first warn/alarm, days before failure (first 'watch'); RUL error at first warn vs real threshold crossing |
 |---|---|---|---|---|
-| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 9.0 d (20.0 d), RUL err 1.0 d; bearing_wear: 9.7 d (17.4 d), RUL err -0.1 d |
+| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 8.5 d (20.0 d), RUL err 0.6 d; bearing_wear: 9.7 d (17.4 d), RUL err -0.1 d |
 | PUMP-07.BearingTemp | 0 | - | 0.00 | bearing_wear: MISSED; bearing_wear: MISSED |
-| PRESS-01.EjectionForce | 10 | 1.00 | 0.00 | punch_wear: 15.2 d (18.5 d), RUL err -5.6 d; punch_wear: 16.3 d (18.5 d), RUL err -4.5 d |
-| PRESS-01.MainForce | 7 | 1.00 | 0.00 | punch_wear: 10.5 d (18.8 d), RUL err - d; punch_wear: 16.3 d (19.5 d), RUL err - d |
-| AHU-03.FilterDP | 1 | 1.00 | 0.00 | filter_clog: 11.8 d (14.0 d), RUL err -2.4 d |
+| PRESS-01.EjectionForce | 4 | 1.00 | 0.00 | punch_wear: 11.5 d (18.8 d), RUL err -0.2 d; punch_wear: 11.8 d (18.8 d), RUL err 3.2 d |
+| PRESS-01.MainForce | 5 | 1.00 | 0.00 | punch_wear: 8.5 d (18.5 d), RUL err - d; punch_wear: 14.0 d (18.8 d), RUL err 0.1 d |
+| AHU-03.FilterDP | 2 | 0.50 | 0.09 | filter_clog: 11.8 d (14.0 d), RUL err -2.4 d |
 
 Tuning set:
 
 | Signal | Alerts | Precision | False / week | Per fault |
 |---|---|---|---|---|
-| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 10.1 d (18.3 d), RUL err -0.2 d; bearing_wear: 10.3 d (25.1 d), RUL err - d |
+| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 10.1 d (18.3 d), RUL err -0.2 d; bearing_wear: 10.1 d (25.4 d), RUL err - d |
 | PUMP-07.BearingTemp | 0 | - | 0.00 | bearing_wear: MISSED; bearing_wear: MISSED |
-| PRESS-01.EjectionForce | 7 | 1.00 | 0.00 | punch_wear: 16.5 d (17.0 d), RUL err - d; punch_wear: 15.4 d (18.7 d), RUL err -5.8 d |
-| PRESS-01.MainForce | 6 | 1.00 | 0.00 | punch_wear: 7.5 d (16.7 d), RUL err - d; punch_wear: 8.7 d (19.2 d), RUL err - d |
+| PRESS-01.EjectionForce | 4 | 1.00 | 0.00 | punch_wear: 16.5 d (17.0 d), RUL err - d; punch_wear: 11.7 d (18.9 d), RUL err -0.2 d |
+| PRESS-01.MainForce | 6 | 1.00 | 0.00 | punch_wear: 14.2 d (17.0 d), RUL err -2.4 d; punch_wear: 8.7 d (18.9 d), RUL err - d |
 | AHU-03.FilterDP | 1 | 1.00 | 0.00 | filter_clog: 10.8 d (14.0 d), RUL err -1.3 d |
 
 ## 3. Golden batch (DTW + bands), batch level, press
@@ -100,7 +100,6 @@ Example reasons (test set):
 - PUMP-07: VibPeak is higher than normal around 6 of 6 events (typical +59.6 robust sd)
 - PUMP-07: VibRMS is higher than normal around 6 of 6 events (typical +45.9 robust sd)
 - PUMP-07: DischargePressure is lower than normal around 5 of 6 events (typical -3.8 robust sd)
-
 ## 5. What does not work well (read this before showing numbers to anyone)
 
 - **AHU anomaly detection is weak on the test set**: precision 0.32, 1.9 false alarms/week and 5.6 % of time in a
@@ -112,9 +111,11 @@ Example reasons (test set):
   opinion only, never as the alarm source.
 - **Bearing temperature alone misses bearing wear** (never reaches the 70 °C threshold before failure; only "watch").
   Vibration is the signal that works (warning 9-10 days before failure, RUL error within about 1 day).
-- **Punch-wear RUL is too pessimistic** by 4.5-7 days at the first warning: sticking episodes on top of the wear make
-  ejection force jump, and the fit extrapolates the jump. The early warning itself is fine (16 days ahead).
-  Force scatter (MainForce CV) gives warnings but crosses its threshold before a time estimate is possible.
+- **Punch-wear RUL (fixed 29 Nov, second change)**: was 4.5-7 days too pessimistic. Causes found on the demo timeline:
+  the load correction was additive while force scales with the product (a product change left a 15 % step), a
+  product change was read as a part change, and start/stop minutes looked like spikes ("sensor suspect"). Now:
+  log-log load correction, part changes found on the load-corrected signal and pinned to the hour, steady-running
+  samples only. Error at the first warning now -0.2 to +3.2 days; first warning 11.5-16.5 days before failure.
 - **Golden batch flags 13-14 % of clean batches on the test set** (3-5 % on the tuning set), mostly from lot-to-lot
   powder density (whole-batch force shift). Recall is 100 %, but "bad" includes punch wear from level 0.25, which is
   easy to see over a whole batch; feeder starvation and sticking batches are few (2-4 per product).
@@ -129,5 +130,17 @@ Example reasons (test set):
 - **Remaining life (29 Nov change)**: the estimate is now the crossing of the current trend fit (the curve the screen
   draws), so number, range and chart agree; the status still uses the steadier of that and the median of the last
   fits. Effect on the held-out set: pump bearing error stays within ~0.1-1 day, AHU filter estimates became 1.3-2.4
-  days SHORT (earlier: within 1 day), press punch wear 4.5-5.8 days short (as before). Short = conservative: the
+  days SHORT (earlier: within 1 day), press punch wear 4.5-5.8 days short (fixed by the second change, below). Short = conservative: the
   recommendation comes early, not late.
+- **Wear shapes (29 Nov, second change)**: three shapes are fitted (line, exponential, power from a start time); the
+  remaining life is the middle crossing of those that fit about as well as the best, and the range is widened to
+  cover them. Early in the wear they disagree by days, and the range says so. Before 10 % of the way to the
+  threshold there is no estimate, only "at the current rate about N days" (exactly right for the filter, which clogs
+  in a straight line; 20-60 % too long for bearings and punches, which speed up), and the recommendation is dated
+  at 30 % of it. Tried and dropped: a "more than N days" lower bound from early fits (wrong about half the time) and
+  a 5 % gate (gave 2.4 days for a filter 11 days from its limit).
+- **AHU filter: range too narrow** on the demo timeline (estimates within 0.3 day, early side, but the range is only
+  about +-0.1 day wide, so it rarely contains the real crossing); one false filter alert on the tuning set
+  (0.09/week). Demo timeline evaluation (every 12 h, 48 days, two seeds): press 0.2 day median error, range holds
+  the truth 26-32 of 42; pump 0.4 day, 20-21 of 26.
+

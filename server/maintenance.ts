@@ -12,7 +12,7 @@ import { Refusal, machineNames, type Master } from './master.js';
 // it with a reason. A recommendation whose watch shows the part was changed by itself is closed as "resolved".
 
 export interface PdmResult {
-  status: string; rul_days?: number | null; rul_range_days?: (number | null)[] | null; onset?: number | null; threshold?: number | null;
+  status: string; rul_days?: number | null; rul_range_days?: (number | null)[] | null; rate_days?: number | null; onset?: number | null; threshold?: number | null;
   baseline?: { median?: number } | null; reset_at?: number | null; note?: string; series?: { t: number[]; value: (number | null)[] };
 }
 type Watch = { id: number; machine_id: number; params: Record<string, unknown> };
@@ -81,8 +81,12 @@ export async function recommend(sql: Sql, w: Watch, r: PdmResult): Promise<numbe
     select key, version, repair_hours from current_failure_modes where key = ${mode} and active`;
   const f = fm ?? (await sql<{ key: string; version: number; repair_hours: number }[]>`select key, version, repair_hours from current_failure_modes where key = 'generic'`)[0]!;
   const rul = r.rul_days ?? null;
-  const priority = priorityOf(r.status, rul);
-  let due = dueOf(rul);
+  // Early in the wear only the time at the current rate is known, and wear usually speeds up: on the validation runs
+  // the real time left was 20-60 % of it for bearings and punches (about 100 % for a filter). So plan at 30 % of it,
+  // medium priority (high if that is within 2 days) until a remaining-life estimate takes over.
+  const early = rul == null && r.rate_days != null ? r.rate_days * 0.3 : null;
+  const priority = early != null ? (early <= 2 ? 'high' : 'medium') : priorityOf(r.status, rul);
+  let due = early != null ? new Date(Date.now() + early * 86400_000) : dueOf(rul);
   const stop = await nextPlannedStop(sql, w.machine_id);
   const atStop = stop && stop < due ? stop : null;
   if (atStop) due = atStop;
@@ -94,7 +98,7 @@ export async function recommend(sql: Sql, w: Watch, r: PdmResult): Promise<numbe
   const progress = raw != null && raw >= 0 ? raw : null;        // below normal: no "% of the way"
   const evidence = {
     signal: String(w.params.tag ?? ''), status: r.status, value: now, baseline: base, threshold: thr, progress_pct: progress,
-    onset: r.onset ?? null, rul_days: rul, rul_range_days: r.rul_range_days ?? null, reset_at: r.reset_at ?? null, note: r.note ?? null,
+    onset: r.onset ?? null, rul_days: rul, rul_range_days: r.rul_range_days ?? null, rate_days: rul == null ? r.rate_days ?? null : null, reset_at: r.reset_at ?? null, note: r.note ?? null,
     planned_stop: atStop, effect: await lossOf(sql, w.machine_id, f.repair_hours),
   };
   // the due DATE in plant time (a planned stop at 03:00 plant time is that day, not the UTC day before)
