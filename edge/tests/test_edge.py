@@ -49,3 +49,14 @@ def test_deadband_and_quality():
     assert t.keep(10.0, UNCERTAIN, 3000)         # quality change always stored
     assert t.keep(10.0, GOOD, 0 + 601_000)       # still stored after 10 minutes of silence
     assert (opc_quality(0), opc_quality(0x40000000), opc_quality(0x80000000)) == (GOOD, UNCERTAIN, BAD)
+
+
+def test_demo_schedule_is_fixed_to_the_clock():
+    """History and live simulators use the same schedule: the same fault is found from either side of a restart."""
+    from sim.plant import DAY, demo_schedule
+    t = 1796000000.0
+    a = {(f.machine, f.kind, f.start) for f in demo_schedule(t - 45 * DAY, t)}
+    b = {(f.machine, f.kind, f.start) for f in demo_schedule(t - DAY, t + 60 * DAY)}
+    wear_now = [x for x in a if x in b and x[1] in ("bearing_wear", "punch_wear", "filter_clog")]
+    assert wear_now, "a wear cycle running at the join must be in both"
+    assert {"particle_burst", "humidifier_fail", "feeder_starvation"} <= {k for _, k, _ in a}

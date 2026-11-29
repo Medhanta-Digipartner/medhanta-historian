@@ -120,12 +120,17 @@ describe('PL-05 e-signature', () => {
 describe('alarms', () => {
   it('opens an alarm past a limit, closes it when back inside; an action alarm needs a signature to acknowledge', async () => {
     const [tag] = await t.owner<{ id: number }[]>`select id from tags where name = 'PUMP-07.VibRMS'`;
-    const t0 = Date.now() - 60_000;
-    const vals = [3, 5, 8, 8.5, 6, 2].map((v, i) => [tag!.id, t0 + i * 5000, v, null, 0, null]);
+    const t0 = Date.now() - 100_000;
+    // breach, then back inside (by more than the 1 % margin) for over 60 s: hysteresis closes it then, at the first inside value
+    const vals = [[0, 3], [5, 5], [10, 8], [15, 8.5], [20, 6], [25, 7.05], [30, 2], [60, 2], [95, 2]].map(([s, v]) => [tag!.id, t0 + s! * 1000, v, null, 0, null]);
     await edge('POST', '/edge/v1/samples', { samples: vals });
     await runAlarms(t.sql);
     const a = await t.owner<{ id: number; level: string; worst: number; end_ts: Date | null }[]>`select id::int, level, worst, end_ts from alarms where tag_id = ${tag!.id} order by level`;
     expect(a.map((x) => [x.level, x.worst, !!x.end_ts])).toEqual([['action', 8.5, true], ['alert', 8.5, true]]);
+    const [end] = await t.owner`select end_ts from alarms where id = ${a[0]!.id}`;
+    expect(end!.end_ts.getTime()).toBe(t0 + 30_000);                  // 7.05 is inside 7.1 but not by the margin: not yet back
+    await runAlarms(t.sql);
+    expect((await t.owner`select count(*)::int as n from alarms where tag_id = ${tag!.id}`)[0]!.n).toBe(2);   // a second run adds nothing
     const action = a.find((x) => x.level === 'action')!;
     expect((await call(t.app, op, 'POST', `/api/alarms/${action.id}/ack`, { comment: 'seen' })).statusCode).toBe(400);
     const s = await sign(t.app, op, 'alarm.ack', { alarmId: action.id, comment: 'Bearing checked' }, 'op.one');

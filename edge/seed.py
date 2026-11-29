@@ -11,7 +11,7 @@ import time
 import httpx
 
 from sim.generate import generate
-from sim.plant import DAY
+from sim.plant import DAY, demo_schedule
 
 log = logging.getLogger("seed")
 KIND_MACHINE = {"opcua": "PRESS-01", "modbus": "AHU-03", "mqtt": "PUMP-07"}   # which simulated machine each connection is
@@ -33,7 +33,8 @@ async def seed_history(http: httpx.AsyncClient, url: str, cfg: dict, until_ms: i
     log.info("demo history: generating %d days up to %s", days_n, time.ctime(t_end))
     import asyncio
     # CPU-heavy: run off the event loop so the live collection keeps going meanwhile
-    ts, cols, labels = await asyncio.to_thread(generate, days_n, dt, t0, 31, 17)
+    # same clock-fixed fault schedule as the live simulators, so history and live data join up
+    ts, cols, labels = await asyncio.to_thread(generate, days_n, dt, t0, 31, 17, demo_schedule(t0, t_end))
     rows: list[list] = []
     sent = 0
 

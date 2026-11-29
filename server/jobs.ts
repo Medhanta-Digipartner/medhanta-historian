@@ -50,60 +50,73 @@ export async function runRollups(sql: Sql, maxHours = 500): Promise<number> {
 interface LimitRow { tag_id: number; version: number; alert_lo: number | null; alert_hi: number | null; action_lo: number | null; action_hi: number | null; delay_s: number }
 const cursors = new Map<number, number>();   // tag id -> last evaluated sample time (ms)
 
+
 /**
- * Opens an alarm when a good value stays beyond a limit for the tag's delay; closes it when a good value is back
- * inside. Bad or uncertain values change nothing (a lost signal is shown as a gap, not as an excursion).
+ * Opens an alarm when a good value stays beyond a limit for the tag's delay; closes it when good values are back
+ * inside the limit by a small margin (1 % of the limit) for at least the same delay (min 60 s): standard alarm
+ * hysteresis, so a noisy signal near its limit gives one alarm, not hundreds. The alarm ends when the value first went
+ * back inside. Bad or uncertain values change nothing (a lost signal is a gap, not an excursion).
+ * `history`: evaluate these tags from this time (a back-fill), without touching the running cursors.
  */
-export async function runAlarms(sql: Sql, now = Date.now()): Promise<number> {
+export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: number[]; fromMs: number }): Promise<number> {
   const limits = await sql<LimitRow[]>`select l.tag_id, l.version, l.alert_lo, l.alert_hi, l.action_lo, l.action_hi, l.delay_s
-    from current_limits l join tags t on t.id = l.tag_id where t.active`;
+    from current_limits l join tags t on t.id = l.tag_id where t.active ${history ? sql`and l.tag_id = any(${history.tags})` : sql``}`;
   let changes = 0;
+  type Open = { id: number; start_ts: Date; worst: number };
   for (const l of limits) {
-    const from = cursors.get(l.tag_id) ?? now - 3600_000;
-    const look = new Date(Math.min(from, now) - (l.delay_s + 60) * 1000);
+    const from = history ? history.fromMs : cursors.get(l.tag_id) ?? now - 3600_000;
+    const hold = Math.max(l.delay_s, 60);
+    const look = new Date(Math.min(from, now) - (hold + 60) * 1000);
     const rows = await sql<{ ts: Date; value: number }[]>`select ts, value from samples
       where tag_id = ${l.tag_id} and ts > ${look} and ts <= ${new Date(now)} and quality = 0 and value is not null order by ts`;
     if (!rows.length) continue;
-    const open = await sql<{ id: number; level: string; direction: string; start_ts: Date; worst: number }[]>`
-      select id::int, level, direction, start_ts, worst from alarms where tag_id = ${l.tag_id} and end_ts is null`;
     for (const [level, direction, lim] of [['action', 'hi', l.action_hi], ['action', 'lo', l.action_lo], ['alert', 'hi', l.alert_hi], ['alert', 'lo', l.alert_lo]] as const) {
       if (lim == null) continue;
+      const margin = Math.max(Math.abs(lim) * 0.01, 1e-9);
       const beyond = (v: number) => (direction === 'hi' ? v > lim : v < lim);
+      const backIn = (v: number) => (direction === 'hi' ? v < lim - margin : v > lim + margin);
       const worse = (a: number, b: number) => (direction === 'hi' ? Math.max(a, b) : Math.min(a, b));
-      let cur = open.find((a) => a.level === level && a.direction === direction) ?? null;
-      let breachStart: Date | null = null;
-      let worst = 0;
+      // the latest alarm of this kind that touches the window: rows up to its start (open) or its end (closed) are done
+      const [o] = await sql<(Open & { end_ts: Date | null })[]>`select id::int, start_ts, end_ts, worst from alarms where tag_id = ${l.tag_id}
+        and level = ${level} and direction = ${direction} and (end_ts is null or end_ts > ${look}) order by start_ts desc limit 1`;
+      let cur: Open | null = o && !o.end_ts ? o : null;
+      const doneUntil = o ? (o.end_ts ?? o.start_ts) : null;
+      let breach: { start: Date; worst: number } | null = null;
+      let inside: Date | null = null;
       for (const r of rows) {
+        if (doneUntil && r.ts <= doneUntil) continue;
         if (beyond(r.value)) {
+          inside = null;
           if (cur) {
-            if (worse(cur.worst, r.value) !== cur.worst) {
-              cur.worst = worse(cur.worst, r.value);
-              await sql`update alarms set worst = ${cur.worst} where id = ${cur.id}`;
-            }
+            if (worse(cur.worst, r.value) !== cur.worst) { cur.worst = worse(cur.worst, r.value); await sql`update alarms set worst = ${cur.worst} where id = ${cur.id}`; }
             continue;
           }
-          if (!breachStart) { breachStart = r.ts; worst = r.value; } else worst = worse(worst, r.value);
-          if ((r.ts.getTime() - breachStart.getTime()) / 1000 >= l.delay_s) {
+          breach = breach ? { start: breach.start, worst: worse(breach.worst, r.value) } : { start: r.ts, worst: r.value };
+          if ((r.ts.getTime() - breach.start.getTime()) / 1000 >= l.delay_s) {
             const [a] = await sql<{ id: number }[]>`insert into alarms (tag_id, limit_version, level, direction, limit_value, start_ts, worst)
-              values (${l.tag_id}, ${l.version}, ${level}, ${direction}, ${lim}, ${breachStart}, ${worst})
+              values (${l.tag_id}, ${l.version}, ${level}, ${direction}, ${lim}, ${breach.start}, ${breach.worst})
               on conflict (tag_id, level, direction, start_ts) do nothing returning id::int`;
-            if (a) { cur = { id: a.id, level, direction, start_ts: breachStart, worst }; changes++; }
-            else cur = (await sql<{ id: number; level: string; direction: string; start_ts: Date; worst: number }[]>`
-              select id::int, level, direction, start_ts, worst from alarms where tag_id = ${l.tag_id} and level = ${level}
-                and direction = ${direction} and start_ts = ${breachStart}`)[0] ?? null;
-            if (cur && !(await sql`select 1 from alarms where id = ${cur.id} and end_ts is null`).length) cur = null;
+            const [row] = a ? [a] : await sql<{ id: number }[]>`select id::int from alarms where tag_id = ${l.tag_id} and level = ${level}
+              and direction = ${direction} and start_ts = ${breach.start} and end_ts is null`;
+            cur = row ? { id: row.id, start_ts: breach.start, worst: breach.worst } : null;
+            if (a) changes++;
+            breach = null;
           }
         } else {
-          breachStart = null;
-          if (cur && r.ts > cur.start_ts) {
-            await sql`update alarms set end_ts = ${r.ts} where id = ${cur.id} and end_ts is null`;
+          breach = null;
+          if (!cur) continue;
+          if (!backIn(r.value)) { inside = null; continue; }
+          inside ??= r.ts;
+          if ((r.ts.getTime() - inside.getTime()) / 1000 >= hold) {
+            await sql`update alarms set end_ts = ${inside} where id = ${cur.id} and end_ts is null`;
             cur = null;
+            inside = null;
             changes++;
           }
         }
       }
     }
-    cursors.set(l.tag_id, rows[rows.length - 1]!.ts.getTime());
+    if (!history) cursors.set(l.tag_id, Math.max(rows[rows.length - 1]!.ts.getTime() - (hold + 60) * 1000, cursors.get(l.tag_id) ?? 0));
   }
   return changes;
 }

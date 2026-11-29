@@ -10,6 +10,7 @@ import { analyzePdm, scoreGolden, scoreMspc } from './routes/ml.js';
 
 type Row = { id: number; machine_id: number; kind: string; version: number; params: Record<string, unknown>; body: Record<string, unknown>; approved_signature_id: number | null };
 type Log = (m: string, e?: unknown) => void;
+const backscored = new Set<number>();
 
 async function latestApproved(sql: Sql, kind: string) {
   return sql<Row[]>`select distinct on (machine_id, coalesce(params->>'tagId', ''), coalesce(params->>'product', '')) *
@@ -33,7 +34,11 @@ async function upsertFinding(sql: Sql, f: { machineId: number; kind: string; mod
 export async function runAnomaly(sql: Sql, ml: MlClient, now = Date.now()) {
   let n = 0;
   for (const m of await latestApproved(sql, 'mspc')) {
-    const r = await scoreMspc(sql, ml, m, new Date(now - 6 * 3600_000), new Date(now));
+    // A newly approved model first looks back 7 days (findings show at once), then the last 6 h each run.
+    const [seen] = await sql`select 1 from findings where model_id = ${m.id} limit 1`;
+    const back = seen || backscored.has(m.id) ? 6 * 3600_000 : 7 * 86400_000;
+    backscored.add(m.id);
+    const r = await scoreMspc(sql, ml, m, new Date(now - back), new Date(now));
     for (const e of r.episodes ?? []) {
       // contributions at the episode's worst point say which tags moved
       const at = (e.start + e.end) / 2;
@@ -73,7 +78,13 @@ export async function runGolden(sql: Sql, ml: MlClient) {
     for (const b of bs) {
       const key = `${m.id}:${b.id}`;
       if (goldenDone.has(key)) continue;
-      const r = await scoreGolden(sql, ml, m, b.id) as { score: { deviates: boolean; distance: number; worst?: unknown; out?: unknown } | null };
+      let r: { score: { deviates: boolean; distance: number } | null };
+      try {
+        r = await scoreGolden(sql, ml, m, b.id) as typeof r;
+      } catch {
+        if (b.end_ts) goldenDone.add(key);           // e.g. a batch too short to score: skip it, go on with the others
+        continue;
+      }
       if (b.end_ts) goldenDone.add(key);
       if (!r.score?.deviates) continue;
       await upsertFinding(sql, { machineId: m.machine_id, kind: 'golden', modelId: m.id, start: new Date(), last: new Date(),
@@ -86,8 +97,8 @@ export async function runGolden(sql: Sql, ml: MlClient) {
 
 export function mlJobs(sql: Sql, ml: MlClient, _log: Log) {
   return [
-    { name: 'ml.anomaly', everyMs: 5 * 60_000, run: () => runAnomaly(sql, ml) },
-    { name: 'ml.pdm', everyMs: 60 * 60_000, run: () => runPdm(sql, ml) },
+    { name: 'ml.anomaly', everyMs: 2 * 60_000, run: () => runAnomaly(sql, ml) },
+    { name: 'ml.pdm', everyMs: 10 * 60_000, run: () => runPdm(sql, ml) },
     { name: 'ml.golden', everyMs: 15 * 60_000, run: () => runGolden(sql, ml) },
   ];
 }

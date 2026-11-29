@@ -106,7 +106,9 @@ class TabletPress(Machine):
     def _start_batch(self, t):
         self.batch_no += 1
         self.product = self.products[(self.batch_no // 3) % len(self.products)]
-        self.batch_id = f"B{int(t // DAY):05d}-{self.batch_no:04d}"
+        # batch number from the start time (yymmdd-hhmm): unique, and it continues after a restart of the simulator
+        import datetime as _dt
+        self.batch_id = "B" + _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%y%m%d-%H%M")
         self.batch_start = t
         self.batch_len = (5.5 + self.rng.uniform(0, 1.0)) * HOUR
         self.density = 1.0 + self.n(0.012)       # powder lot to lot variation
@@ -347,3 +349,45 @@ def build_plant(faults: list[Fault] | None = None, t0: float = 0.0, seed: int = 
     return [TabletPress("PRESS-01", seed, by("PRESS-01"), t0=t0),
             CleanRoomAHU("AHU-03", seed + 1, by("AHU-03")),
             UtilityPump("PUMP-07", seed + 2, by("PUMP-07"))]
+
+
+# --------------------------------------------------------------------------------------------- demo schedule
+# The demo plant follows one schedule fixed to the clock, used for the simulated history AND the live simulators, so
+# the two join up (a bearing that is wearing in the history keeps wearing live) and an update of the demo that restarts
+# the simulators picks up the same phase. Wear builds up over days and is then "repaired"; short events (particles,
+# humidity, feeder) come every day or two. CYCLE_ZERO is chosen so that on the first demo days the pump bearing is
+# in a visible wear stage.
+CYCLE_ZERO = 1795651200.0          # 26 Nov 2026 00:00 UTC (the pump's first wear cycle started then minus 6 days)
+WEAR = [  # machine, kind, cycle days, start offset days (from CYCLE_ZERO), ramp days, severity
+    ("PUMP-07", "bearing_wear", 14.0, -6.0, 12.0, 1.0),
+    ("PRESS-01", "punch_wear", 10.0, -2.0, 9.0, 1.0),
+    ("AHU-03", "filter_clog", 9.0, 1.0, 8.0, 1.0),
+]
+EVENTS = [  # machine, kind, every days, offset hours, duration min, ramp min, severity
+    ("AHU-03", "particle_burst", 1.0, 10.0, 12, 0, 0.9),
+    ("AHU-03", "humidifier_fail", 3.0, 30.0, 180, 60, 1.0),
+    ("PRESS-01", "feeder_starvation", 2.0, 15.0, 25, 5, 0.8),
+    ("PUMP-07", "cavitation", 4.0, 50.0, 90, 15, 0.7),
+]
+
+
+def demo_schedule(t0: float, t1: float) -> list[Fault]:
+    """All demo faults that touch [t0, t1], from the clock-fixed schedule above."""
+    out: list[Fault] = []
+    for machine, kind, cycle, off, ramp, sev in WEAR:
+        c, s0 = cycle * DAY, CYCLE_ZERO + off * DAY
+        k = math.floor((t0 - s0) / c) - 1
+        while s0 + k * c < t1:
+            st = s0 + k * c
+            if st + c > t0:
+                out.append(Fault(machine, kind, st, ramp * DAY, st + (ramp + 0.5) * DAY, sev, failure_at=st + ramp * DAY))
+            k += 1
+    for machine, kind, every, off_h, dur, ramp, sev in EVENTS:
+        e, s0 = every * DAY, CYCLE_ZERO + off_h * HOUR
+        k = math.floor((t0 - s0) / e)
+        while s0 + k * e < t1:
+            st = s0 + k * e
+            if st + dur * 60 > t0:
+                out.append(Fault(machine, kind, st, ramp * 60, st + dur * 60, sev))
+            k += 1
+    return sorted(out, key=lambda f: f.start)

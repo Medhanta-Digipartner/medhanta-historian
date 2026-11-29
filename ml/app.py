@@ -159,6 +159,28 @@ def mspc_score(b: dict = Body(...)):
     return _clean(out)
 
 
+def _last_step_down(grid, y, up=True, win=12):
+    """Time of the last repair-like step (12 h median after vs before; drop > 25 % of the range and > 5 robust sd)."""
+    y = np.asarray(y, float)
+    ok = np.isfinite(y)
+    if ok.sum() < 3 * win:
+        return None
+    rng = np.nanpercentile(y, 99) - np.nanpercentile(y, 1)
+    if not np.isfinite(rng) or rng <= 0:
+        return None
+    last = None
+    for i in range(win, len(y) - win):
+        a, b = y[i - win:i], y[i:i + win]
+        if np.isfinite(a).sum() < win // 2 or np.isfinite(b).sum() < win // 2:
+            continue
+        ma, mb = np.nanmedian(a), np.nanmedian(b)
+        sd = 1.4826 * np.nanmedian(np.abs(b - mb)) + 1e-9
+        drop = (ma - mb) if up else (mb - ma)
+        if drop > 0.25 * rng and drop > 5 * sd:
+            last = float(grid[i])
+    return last
+
+
 @app.post("/pdm")
 def pdm_ep(b: dict = Body(...)):
     t, tags, run = _inputs(b)
@@ -172,7 +194,19 @@ def pdm_ep(b: dict = Body(...)):
         opts["baseline"] = tuple(b["baseline"])
     try:
         ser = pdm.prepare(t, tags[sig], run, cov or None, opts.get("stat", "median"))
+        # A part replaced: the signal steps DOWN and stays down. Wear is fitted only after the last such step, so a
+        # fresh part is not reported as "degrading" because of the old part's wear curve.
+        reset = _last_step_down(ser["grid"], ser["y"], up=opts.get("direction", "up") == "up")
+        if reset is not None:
+            keep = t >= reset
+            t, run = t[keep], (run[keep] if run is not None else None)
+            tags = {k: v[keep] for k, v in tags.items()}
+            cov = {c: tags[c] for c in cov}
+            ser = pdm.prepare(t, tags[sig], run, cov or None, opts.get("stat", "median"))
+            span = (t[-1] - t[0]) / 86400 if len(t) else 0
+            opts.setdefault("baseline_days", max(1.0, min(14.0, span / 3)))
         r = pdm.analyze(t, tags[sig], series=ser, **opts)
+        r["reset_at"] = reset
     except ValueError as e:
         _fail(e)
     days = float(b.get("series_days", 30))
@@ -180,10 +214,19 @@ def pdm_ep(b: dict = Body(...)):
     r["series"] = {"t": ser["grid"][m], "value": ser["y"][m]}
     if r.get("fit"):
         tt = (ser["grid"][m] - r["now"]) / 86400
-        future = np.arange(0, min(60.0, (r["rul_days"] or 14) * 1.5 + 1), 0.25)
+        # forecast only while it means something: not once the threshold is passed, never far past it (an
+        # exponential fit runs away), and at most 1.5 x the remaining life
+        horizon = 0.0 if r.get("rul_days") == 0 else min(60.0, (r["rul_days"] or 14) * 1.5 + 1)
+        future = np.arange(0, horizon, 0.25) if horizon > 0 else np.zeros(0)
         r["curve"] = {"t": np.concatenate([ser["grid"][m][tt >= (r["onset"] - r["now"]) / 86400], r["now"] + future * 86400]),
                       "value": np.concatenate([pdm.predict(r["fit"], tt[tt >= (r["onset"] - r["now"]) / 86400]),
                                                pdm.predict(r["fit"], future)])}
+        ys = np.asarray(ser["y"][m], float)
+        thr = r.get("threshold")
+        ref = [abs(x) for x in ([thr] if thr is not None else []) + [float(np.nanmax(np.abs(ys))) if np.isfinite(ys).any() else 1.0]]
+        cap = 1.25 * max(ref)
+        keep = np.abs(np.asarray(r["curve"]["value"], float)) <= cap
+        r["curve"] = {"t": np.asarray(r["curve"]["t"])[keep], "value": np.asarray(r["curve"]["value"])[keep]}
     return _clean(r)
 
 

@@ -8,7 +8,7 @@ import { kindOf } from '../kind.js';
 
 interface Model { id: number; machineId: number; kind: string; version: number; params: Record<string, unknown>; from: string | null; to: string | null; createdAt: string;
   createdBy: string | null; approvedBy: string | null; approvedAt: string | null; importance: { tags: { tag: string; tagId: number | null; score: number; reason: string;
-  parts: { alive: number; relation: number; model: number | null } }[]; model_auc: number | null; events: number } | null }
+  parts: { alive: number; relation: number; model: number | null } }[]; model_auc: number | null; events: number; stops?: number; alarms?: number } | null }
 interface Finding { id: number; machineId: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }
 const DAY = 86400_000;
 
@@ -55,7 +55,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
             {can(me, 'historian.model.train') && <button disabled={!!busy} onClick={() => run('imp', () => post('/api/ml/importance', { machineId: machine, days: 30 }))}>{busy === 'imp' ? 'Ranking ...' : 'Rank again (30 days)'}</button>}</div>
           {!imp?.importance && <p className="muted">{can(me, 'historian.model.train') ? 'Not ranked yet: press Rank.' : 'Not ranked yet (an engineer runs the ranking).'}</p>}
           {imp?.importance && <>
-            <p className="muted small">Ranked {when(imp.createdAt)} from {imp.importance.events} stops and alarms. Score = alive (the signal moves) + relation to stops/alarms (mutual information)
+            <p className="muted small">Ranked {when(imp.createdAt)} from {imp.importance.stops != null ? `${imp.importance.stops} stops and ${imp.importance.alarms} alarms` : `${imp.importance.events} stops and alarms`} in the last 30 days. Score = alive (the signal moves) + relation to stops/alarms (mutual information)
               + tree-model importance{imp.importance.model_auc != null ? ` (model AUC ${imp.importance.model_auc.toFixed(2)})` : ''}.</p>
             {imp.importance.tags.map((t, i) => <div key={t.tag} style={{ marginBottom: 8 }}>
               <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><b>{i + 1}. {t.tag}</b><span className="muted small">{t.score.toFixed(2)}</span></div>
@@ -77,7 +77,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
         <div className="grid2">
           {goldens.map((m) => <div key={m.id} className="card"><h2>{String(m.params.product)} · v{m.version}</h2>
             <p className="small">From {(m.params.best as number[]).length} best batches; tags {(m.params.names as string[]).join(', ')}.</p>
-            <div className="row" style={{ margin: 0 }}>{approveBtn(m)}<a className="button" href={`#/batches?machine=${machine}`}>Compare batches</a></div></div>)}
+            <div className="row inline-row">{approveBtn(m)}<a className="button" href={`#/batches?machine=${machine}`}>Compare batches</a></div></div>)}
           {can(me, 'historian.model.train') && machine && <GoldenForm machine={machine} onDone={() => void reload()} />}
         </div>
       </>}
@@ -136,7 +136,7 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
 
 function PdmCard({ model, approveBtn }: { model: Model; approveBtn: (m: Model) => JSX.Element }) {
   const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; threshold: number | null; note?: string; onset: number | null;
-    series?: { t: number[]; value: (number | null)[] }; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
+    series?: { t: number[]; value: (number | null)[] }; reset_at?: number | null; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { get<typeof r>(`/api/ml/pdm/${model.id}`).then(setR).catch((e) => setErr(e.message)); }, [model.id]);
   const p = model.params as { tag: string; threshold: number | null; thresholdRel: number | null; stat: string };
@@ -147,9 +147,10 @@ function PdmCard({ model, approveBtn }: { model: Model; approveBtn: (m: Model) =
     <div className="card">
       <div className="card-head"><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
       {err && <p className="error small">{err}</p>}
-      {r && <p style={{ margin: 0 }}>{r.rul_days != null ? <>Remaining life about <b>{num(r.rul_days)} days</b>{r.rul_range_days ? ` (10–90 %: ${num(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : num(r.rul_range_days[1])} days)` : ''}</>
-        : r.status === 'alarm' ? <b>At or past the failure threshold.</b> : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
-        {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}</p>}
+      {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{num(r.rul_days)} days</b>{r.rul_range_days ? ` (10–90 %: ${num(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : num(r.rul_range_days[1])} days)` : ''}</>
+        : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
+        {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}
+        {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}
       {series.length > 0 && <Chart series={series} height={200} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
       <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">threshold {p.threshold != null ? num(p.threshold) : `+${(p.thresholdRel ?? 0) * 100}% over normal`}</span></div>
     </div>

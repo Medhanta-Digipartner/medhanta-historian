@@ -13,7 +13,7 @@ p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 await p.goto(`${base}/login?login_hint=admin.dev`);
 for (const path of pages) {
   await p.goto(`${base}/#${path}`);
-  await p.waitForTimeout(path.startsWith('/ml') ? 9000 : 3500);
+  await p.waitForTimeout(path.startsWith('/ml') ? 25000 : 3500);
   const name = path.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'plant';
   await p.screenshot({ path: `${out}/${name}.png`, fullPage: true });
 }

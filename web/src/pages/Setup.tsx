@@ -189,7 +189,7 @@ function Tags({ me }: { me: Me }) {
         {shown.map((t) => <tr key={t.id} className={t.active ? '' : 'superseded'}>
           <td><b>{t.name}</b>{t.kind === 'calc' && <span className="chip chip-info" style={{ marginLeft: 6 }}>calc</span>}<div className="muted small">{t.description} {t.unit && `(${t.unit})`}</div>
             <div className="mono muted">{t.kind === 'calc' ? t.expression : t.sourceRef}</div></td>
-          <td>{machines.find((m) => m.id === t.machineId)?.code ?? '-'}</td>
+          <td className="nowrap">{machines.find((m) => m.id === t.machineId)?.code ?? '-'}</td>
           <td className="small">{t.lastText ?? num(t.lastValue)} {t.lastQuality === 2 ? <span className="chip chip-bad">bad</span> : t.lastQuality === 1 ? <span className="chip chip-warn">uncertain</span> : null}
             <div className="muted">{ago(t.lastTs)}</div></td>
           <td className="small">{t.scanMs / 1000} s / {t.deadband ? `${t.deadband}${t.deadbandPct ? ' %' : ''}` : 'any change'}</td>

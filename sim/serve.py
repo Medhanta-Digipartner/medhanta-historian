@@ -21,30 +21,16 @@ import time
 
 from edge import sparkplug as spb
 
-from .plant import CleanRoomAHU, Fault, TabletPress, UtilityPump
+from .plant import CleanRoomAHU, Fault, TabletPress, UtilityPump, demo_schedule
 
 HOST = "127.0.0.1"
 log = logging.getLogger("sim")
 
 
 def demo_faults(now: float) -> list[Fault]:
-    """Compressed-time faults so the live demo shows warnings within hours, not weeks."""
-    # A 12-hour cycle repeated for 30 days, so a demo always has something going on: short excursions every few
-    # hours (particles, humidity, feeder) and wear that builds up for hours and is then "repaired".
-    m, h = 60.0, 3600.0
-    out: list[Fault] = []
-    for k in range(60):
-        b = now + k * 12 * h
-        out += [
-            Fault("AHU-03", "particle_burst", b + 40 * m, 0, b + 52 * m, 0.9),
-            Fault("PRESS-01", "feeder_starvation", b + 3 * h, 300, b + 3 * h + 25 * m, 0.8),
-            Fault("AHU-03", "humidifier_fail", b + 6 * h, h, b + 9 * h, 1.0),
-            Fault("PUMP-07", "bearing_wear", b + 1 * h, 9 * h, b + 11 * h, 1.0, failure_at=b + 10 * h),
-            Fault("PRESS-01", "punch_wear", b, 10 * h, b + 11.5 * h, 1.0, failure_at=b + 10 * h),
-        ]
-        if k % 2 == 0:
-            out.append(Fault("AHU-03", "filter_clog", b + 2 * h, 18 * h, b + 22 * h, 1.0, failure_at=b + 16 * h))
-    return out
+    """The clock-fixed demo schedule (sim/plant.py, same as the simulated history), plus one short particle excursion
+    4 minutes after start so a freshly started demo shows a live alarm at once."""
+    return demo_schedule(now - 30 * 86400, now + 60 * 86400) + [Fault("AHU-03", "particle_burst", now + 240, 0, now + 240 + 600, 0.9)]
 
 
 class FaultFile:

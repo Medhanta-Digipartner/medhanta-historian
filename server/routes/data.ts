@@ -143,10 +143,11 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     let times: Date[] = [];
     let total = 0;
     if (d.interval === 'raw') {
-      const [c] = await sql<{ n: number }[]>`select count(distinct ts)::int as n from samples where tag_id = any(${ids}) and ts >= ${from} and ts <= ${to}`;
+      // one row per second: values stored within the same second (e.g. a machine value and a calculated tag) share a row
+      const [c] = await sql<{ n: number }[]>`select count(distinct date_trunc('second', ts))::int as n from samples where tag_id = any(${ids}) and ts >= ${from} and ts <= ${to}`;
       total = c!.n;
-      times = (await sql<{ ts: Date }[]>`select distinct ts from samples where tag_id = any(${ids}) and ts >= ${from} and ts <= ${to}
-        order by ts desc offset ${d.page * d.size} limit ${d.size}`).map((r) => r.ts);
+      times = (await sql<{ ts: Date }[]>`select distinct date_trunc('second', ts) as ts from samples where tag_id = any(${ids}) and ts >= ${from} and ts <= ${to}
+        order by 1 desc offset ${d.page * d.size} limit ${d.size}`).map((r) => r.ts);
     } else {
       const step = { '1m': 60, '15m': 900, '1h': 3600 }[d.interval] * 1000;
       const last = Math.floor(to.getTime() / step) * step;            // interval starts, newest first
@@ -160,14 +161,14 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     if (d.interval === 'raw' || d.mode === 'spot') {
       // spot = the value at that moment: the last stored value at or before it (within a day); exact = stored then
       const step = d.interval === 'raw' ? 0 : { '1m': 60, '15m': 900, '1h': 3600 }[d.interval];
-      const at = d.interval === 'raw' ? iso : times.map((t) => new Date(Math.min(t.getTime() + step * 1000, to.getTime())).toISOString());
+      const at = d.interval === 'raw' ? times.map((t) => new Date(t.getTime() + 999).toISOString()) : times.map((t) => new Date(Math.min(t.getTime() + step * 1000, to.getTime())).toISOString());
       const vals = await sql<{ i: number; tag_id: number; value: number | null; quality: number; ts: Date }[]>`
         select x.i::int, tg.id as tag_id, s.value, s.quality, s.ts
         from unnest(${at}::timestamptz[]) with ordinality as x(at, i) cross join unnest(${ids}::int[]) as tg(id)
         join lateral (select value, quality, ts from samples where tag_id = tg.id and ts <= x.at and ts > x.at - interval '1 day'
                       order by ts desc limit 1) s on true`;
       for (const v of vals) rows[v.i - 1]!.cells[v.tag_id] = { v: v.quality === 2 ? null : v.value, q: v.quality,
-        ...(d.interval === 'raw' ? { held: v.ts.getTime() !== times[v.i - 1]!.getTime() } : {}) };
+        ...(d.interval === 'raw' ? { held: v.ts.getTime() < times[v.i - 1]!.getTime() } : {}) };
     } else {
       const lo = new Date(Math.min(...times.map((t) => t.getTime()))), hi = new Date(Math.max(...times.map((t) => t.getTime())) + 3600_000);
       const vals = d.interval === '1h'

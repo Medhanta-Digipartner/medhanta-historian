@@ -75,7 +75,8 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
     const events = await machineEvents(sql, b.data.machineId, from, to);
     const r = await need().call<{ tags: { tag: string; score: number; parts: unknown; reason: string }[]; model_auc: number | null }>(
       '/importance', { t: d.t, tags: d.tags, running: d.running, events, top: 10 });
-    const body = { ...r, tags: r.tags.map((x) => ({ ...x, tagId: d.names[x.tag] ?? null })), events: events.length };
+    const body = { ...r, tags: r.tags.map((x) => ({ ...x, tagId: d.names[x.tag] ?? null })), events: events.length,
+      stops: events.filter((e) => e.kind === 'stop').length, alarms: events.filter((e) => e.kind === 'alarm').length };
     const m = await storeModel(sql, { machineId: b.data.machineId, kind: 'importance', params: { days: b.data.days }, body, from, to, userId: req.user!.id });
     return { ...m, ...body };
   });

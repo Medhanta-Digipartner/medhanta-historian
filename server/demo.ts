@@ -1,4 +1,5 @@
 import type { Sql } from './db.js';
+import { runAlarms } from './jobs.js';
 import { audit } from './audit.js';
 import type { Master } from './master.js';
 import type { MlClient } from './ml.js';
@@ -131,8 +132,27 @@ export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefin
     });
     log(`demo: tags imported for ${eq.code}`);
   }
+  await demoHistoryAlarms(sql, log);
   if (ml) await demoModels(sql, ml, log);
   return 'ok';
+}
+
+/** Once, after the simulated history and the limits are in: the alarm engine runs over the whole history, so past
+ *  excursions show at once. Those that ended more than 3 days ago are acknowledged by "demo seed"; newer ones wait
+ *  for a person. */
+async function demoHistoryAlarms(sql: Sql, log: (m: string) => void) {
+  const [done] = await sql`select 1 from audit_log where action = 'demo.history_alarms' limit 1`;
+  if (done) return;
+  const [h] = await sql<{ oldest: Date | null; limited: number }[]>`select (select min(bucket) from rollup_1h) as oldest,
+    (select count(*)::int from current_limits) as limited`;
+  if (!h?.oldest || h.limited === 0 || Date.now() - h.oldest.getTime() < 20 * 86400_000) return;
+  const tags = (await sql<{ tag_id: number }[]>`select tag_id from current_limits`).map((r) => r.tag_id);
+  const opened = await runAlarms(sql, Date.now(), { tags, fromMs: h.oldest.getTime() });
+  const acked = await sql`insert into alarm_acks (alarm_id, user_id, user_name, comment)
+    select a.id, null, ${SEED.fullName}, 'Past excursion in the simulated history (demo seed)' from alarms a
+    where a.end_ts < now() - interval '3 days' and not exists (select from alarm_acks k where k.alarm_id = a.id) returning alarm_id`;
+  await audit(sql, { actor: SEED, action: 'demo.history_alarms', objectType: 'alarm', new: { opened, acknowledgedBySeed: acked.length }, reason: REASON });
+  log(`demo: alarm engine ran over the history: ${opened} alarm changes, ${acked.length} old ones acknowledged by the demo seed`);
 }
 
 /** Once the simulated history is in and summarised: train the models (unapproved) so the ML screens show data. */
@@ -156,10 +176,13 @@ async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void) {
         const d = await machineData(sql, m.id, new Date(Date.now() - 30 * 86400_000), to, 300);
         const events = await machineEvents(sql, m.id, new Date(Date.now() - 30 * 86400_000), to);
         const r = await ml.call<{ tags: { tag: string }[] }>('/importance', { t: d.t, tags: d.tags, running: d.running, events, top: 10 });
-        await storeModel(sql, { machineId: m.id, kind: 'importance', params: { days: 30, seed: true }, body: { ...r, tags: r.tags.map((x) => ({ ...x, tagId: d.names[x.tag] ?? null })), events: events.length }, userId: null });
+        await storeModel(sql, { machineId: m.id, kind: 'importance', params: { days: 30, seed: true }, body: { ...r, tags: r.tags.map((x) => ({ ...x, tagId: d.names[x.tag] ?? null })), events: events.length,
+          stops: events.filter((e) => e.kind === 'stop').length, alarms: events.filter((e) => e.kind === 'alarm').length }, userId: null });
       }
       if (!have.has('mspc')) {
-        const detrend = DETREND_DAYS_FOR(sim);
+        // demo: the press wears in cycles all the time, so its anomaly model looks at changes against its own last
+        // week (sudden faults); the slow wear is the wear watch's job
+        const detrend = sim === 'press' ? 7 : DETREND_DAYS_FOR(sim);
         const fitFrom = new Date(from.getTime() + detrend * 86400_000), fitTo = new Date(fitFrom.getTime() + 14 * 86400_000);
         const d = await machineData(sql, m.id, from, fitTo, 300);
         const groups = await productGroups(sql, m.id, d.t);
