@@ -12,7 +12,7 @@ function timeTicks(splits: number[]) {
   let lastDay = '';
   return splits.map((s) => {
     const d = fDay.format(s * 1000);
-    if (span > 3 * 86400) return d;
+    if (span > 3 * 86400) { const out = d !== lastDay ? d : ''; lastDay = d; return out; }   // each date once
     const t = span < 600 ? fSec.format(s * 1000) : fTime.format(s * 1000);
     const out = d !== lastDay ? `${t}\n${d}` : t;
     lastDay = d;

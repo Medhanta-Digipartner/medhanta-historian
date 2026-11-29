@@ -6,13 +6,14 @@ import { Mimic, stateOf, type LiveTag } from '../components/Mimic.js';
 import type { Me } from '../App.js';
 import { machineState } from './Overview.js';
 import { RecBox, type Rec } from '../components/Rec.js';
+import { TopTags } from './Ml.js';
 import { can } from '../App.js';
 
 interface Live {
   machine: { id: number; code: string; name: string; type: string | null };
   tags: LiveTag[];
   batch: { id: number; batchNo: string; product: string; start: string } | null;
-  findings: { id: number; kind: string; severity: string; title: string; start: string; last: string }[];
+  findings: { id: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }[];
   alarms: { id: number; tag: string; level: string; direction: string; limit: number; start: string; worst: number; acked: boolean }[];
   connections: { name: string; kind: string; state: string | null; lastValueAt: string | null; lastError: string | null }[];
 }
@@ -73,7 +74,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           <div className="card">
             <h2>ML findings</h2>
             {!l.findings.length && <p className="muted small">Nothing unusual found.</p>}
-            {l.findings.map((f) => <div key={f.id} className={`finding ${f.severity}`}><b className="small">{f.title}</b><span className="small muted">{f.kind} · {when(f.start)} – {when(f.last)}</span></div>)}
+            {l.findings.map((f) => <div key={f.id} className={`finding ${f.severity}`}><b className="small">{f.title}</b><span className="small muted">{f.kind} · {when(f.start)} – {when(f.last)}</span><TopTags detail={f.detail} /></div>)}
           </div>
           {imp.length > 0 && <div className="card">
             <h2>Tags that matter here</h2>

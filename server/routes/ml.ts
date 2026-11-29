@@ -224,7 +224,16 @@ export async function scoreMspc(sql: Sql, ml: MlClient, m: ModelRow, from: Date,
   });
 }
 
-export async function analyzePdm(sql: Sql, ml: MlClient, m: ModelRow) {
+// Last analysis of each wear watch: the job refreshes it every 10 min; the screens read it (no worker call per view).
+const pdmCache = new Map<number, { at: number; r: unknown }>();
+export async function analyzePdm(sql: Sql, ml: MlClient, m: ModelRow, fresh = false) {
+  const c = pdmCache.get(m.id);
+  if (!fresh && c && Date.now() - c.at < 15 * 60_000) return c.r;
+  const r = await analyzePdmNow(sql, ml, m);
+  pdmCache.set(m.id, { at: Date.now(), r });
+  return r;
+}
+async function analyzePdmNow(sql: Sql, ml: MlClient, m: ModelRow) {
   const p = m.params as { tagId: number; tag: string; threshold: number | null; thresholdRel: number | null; direction: string; stat: string;
     covariates: number[]; warnDays: number; alarmDays: number };
   const to = new Date();

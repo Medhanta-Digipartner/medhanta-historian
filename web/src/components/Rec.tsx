@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { post } from '../api.js';
-import { num, when } from '../fmt.js';
+import { days, num, when } from '../fmt.js';
 
 // A predictive maintenance recommendation: what to do, by when, priority, why, and the effect if ignored,
 // with Plan it / Done / Dismiss for people with the right.
@@ -22,7 +22,7 @@ export function why(e: Rec['evidence']) {
   if (e.threshold != null) parts.push(`failure threshold ${num(e.threshold)}`);
   if (e.progress_pct != null) parts.push(`${e.progress_pct} % of the way`);
   if (e.onset) parts.push(`wear started ${when(e.onset * 1000)}`);
-  if (e.rul_days != null) parts.push(`about ${num(e.rul_days)} days left${e.rul_range_days ? ` (10–90 %: ${num(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : num(e.rul_range_days[1])})` : ''}`);
+  if (e.rul_days != null) parts.push(`about ${days(e.rul_days)} left${e.rul_range_days ? ` (10–90 %: ${days(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : days(e.rul_range_days[1])})` : ''}`);
   else if (e.note) parts.push(e.note);
   return parts.join(' · ');
 }

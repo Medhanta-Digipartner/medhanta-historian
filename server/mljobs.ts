@@ -59,11 +59,12 @@ export async function runAnomaly(sql: Sql, ml: MlClient, now = Date.now()) {
 export async function runPdm(sql: Sql, ml: MlClient) {
   let n = 0;
   for (const m of await latestApproved(sql, 'pdm')) {
-    const r = await analyzePdm(sql, ml, m) as PdmResult;
+    const r = await analyzePdm(sql, ml, m, true) as PdmResult;
     await recommend(sql, m, r);                     // the maintenance recommendation (what, by when, why)
     if (r.status !== 'warn' && r.status !== 'alarm') continue;
     const tag = String(m.params.tag);
-    const rul = r.rul_days != null && r.rul_days > 0 ? `about ${r.rul_days.toFixed(1)} days left` : 'at or past its failure threshold';
+    const span = (d: number) => (d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1)} days`);
+    const rul = r.rul_days != null && r.rul_days > 0 ? `about ${span(r.rul_days)} left` : 'at or past its failure threshold';
     await upsertFinding(sql, { machineId: m.machine_id, kind: 'pdm', modelId: m.id, start: new Date((r.onset ?? Date.now() / 1000) * 1000), last: new Date(),
       severity: r.status === 'alarm' ? 'alarm' : 'warning', title: r.rul_days === 0 ? `Wear: ${tag} ${rul}` : `Wear: ${tag} trending to its limit (${rul})`, detail: r });
     n++;

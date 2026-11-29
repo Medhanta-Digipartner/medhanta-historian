@@ -51,21 +51,21 @@ Tag named first by the contribution plot, per fault kind (test set):
 
 | Signal | Alerts (warn/alarm) | Precision | False alerts / week | Per fault: first warn/alarm, days before failure (first 'watch'); RUL error at first warn vs real threshold crossing |
 |---|---|---|---|---|
-| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 9.0 d (20.0 d), RUL err 1.2 d; bearing_wear: 9.7 d (17.4 d), RUL err -0.0 d |
+| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 9.0 d (20.0 d), RUL err 1.0 d; bearing_wear: 9.7 d (17.4 d), RUL err -0.1 d |
 | PUMP-07.BearingTemp | 0 | - | 0.00 | bearing_wear: MISSED; bearing_wear: MISSED |
-| PRESS-01.EjectionForce | 11 | 1.00 | 0.00 | punch_wear: 16.5 d (18.5 d), RUL err -7.3 d; punch_wear: 16.3 d (18.5 d), RUL err -4.6 d |
+| PRESS-01.EjectionForce | 10 | 1.00 | 0.00 | punch_wear: 15.2 d (18.5 d), RUL err -5.6 d; punch_wear: 16.3 d (18.5 d), RUL err -4.5 d |
 | PRESS-01.MainForce | 7 | 1.00 | 0.00 | punch_wear: 10.5 d (18.8 d), RUL err - d; punch_wear: 16.3 d (19.5 d), RUL err - d |
-| AHU-03.FilterDP | 1 | 1.00 | 0.00 | filter_clog: 11.8 d (14.0 d), RUL err -0.4 d |
+| AHU-03.FilterDP | 1 | 1.00 | 0.00 | filter_clog: 11.8 d (14.0 d), RUL err -2.4 d |
 
 Tuning set:
 
 | Signal | Alerts | Precision | False / week | Per fault |
 |---|---|---|---|---|
-| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 10.1 d (18.3 d), RUL err -0.1 d; bearing_wear: 10.3 d (25.1 d), RUL err - d |
+| PUMP-07.VibRMS | 2 | 1.00 | 0.00 | bearing_wear: 10.1 d (18.3 d), RUL err -0.2 d; bearing_wear: 10.3 d (25.1 d), RUL err - d |
 | PUMP-07.BearingTemp | 0 | - | 0.00 | bearing_wear: MISSED; bearing_wear: MISSED |
-| PRESS-01.EjectionForce | 7 | 1.00 | 0.00 | punch_wear: 16.5 d (17.0 d), RUL err - d; punch_wear: 15.4 d (18.7 d), RUL err -4.5 d |
+| PRESS-01.EjectionForce | 7 | 1.00 | 0.00 | punch_wear: 16.5 d (17.0 d), RUL err - d; punch_wear: 15.4 d (18.7 d), RUL err -5.8 d |
 | PRESS-01.MainForce | 6 | 1.00 | 0.00 | punch_wear: 7.5 d (16.7 d), RUL err - d; punch_wear: 8.7 d (19.2 d), RUL err - d |
-| AHU-03.FilterDP | 1 | 1.00 | 0.00 | filter_clog: 10.8 d (14.0 d), RUL err 0.9 d |
+| AHU-03.FilterDP | 1 | 1.00 | 0.00 | filter_clog: 10.8 d (14.0 d), RUL err -1.3 d |
 
 ## 3. Golden batch (DTW + bands), batch level, press
 
@@ -125,3 +125,9 @@ Example reasons (test set):
   Real plant data has sensor faults, calibration shifts, manual interventions and product changes that are not here.
   The fit period was chosen with knowledge of the labels (as an engineer would pick a clean period). These numbers
   are an upper bound until the methods are checked on real plant data.
+
+- **Remaining life (29 Nov change)**: the estimate is now the crossing of the current trend fit (the curve the screen
+  draws), so number, range and chart agree; the status still uses the steadier of that and the median of the last
+  fits. Effect on the held-out set: pump bearing error stays within ~0.1-1 day, AHU filter estimates became 1.3-2.4
+  days SHORT (earlier: within 1 day), press punch wear 4.5-5.8 days short (as before). Short = conservative: the
+  recommendation comes early, not late.

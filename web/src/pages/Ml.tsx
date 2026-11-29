@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get, post } from '../api.js';
-import { num, when } from '../fmt.js';
+import { days, num, when } from '../fmt.js';
 import { Chart, type ChartSeries } from '../components/Chart.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
@@ -49,6 +49,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
       {err && <p className="error">{err}</p>}
       {findings.length > 0 && <div className="card"><h2>Open findings</h2>{findings.map((f) => <div key={f.id} className={`finding ${f.severity}`}>
         <b>{f.title}</b><span className="small muted">{f.kind} · {when(f.start)} – {when(f.last)}</span>
+        <TopTags detail={f.detail} />
         {can(me, 'historian.alarm.ack') && <span><button onClick={() => { const r = prompt('Reason to close (what was checked or done)'); if (r) void run('close', () => post(`/api/findings/${f.id}/close`, { reason: r })); }}>Close</button></span>}
       </div>)}</div>}
 
@@ -141,7 +142,13 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
   const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; threshold: number | null; note?: string; onset: number | null;
     series?: { t: number[]; value: (number | null)[] }; reset_at?: number | null; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { get<typeof r>(`/api/ml/pdm/${model.id}`).then(setR).catch((e) => setErr(e.message)); }, [model.id]);
+  useEffect(() => {
+    let stop = false;
+    const load = () => get<typeof r>(`/api/ml/pdm/${model.id}`).then((x) => { if (!stop) { setR(x); setErr(null); } })
+      .catch((e: { status?: number; message: string }) => { if (stop) return; setErr(e.status === 503 || e.status === 502 ? 'busy' : e.message); setTimeout(load, 20_000); });
+    load();
+    return () => { stop = true; };
+  }, [model.id]);
   const p = model.params as { tag: string; threshold: number | null; thresholdRel: number | null; stat: string };
   const chip = { normal: 'chip-ok', watch: 'chip-info', warn: 'chip-warn', alarm: 'chip-bad', insufficient_data: '' }[r?.status ?? ''] ?? '';
   const series: ChartSeries[] = r?.series ? [{ label: p.tag, t: r.series.t, v: r.series.value, color: '#e8500f' },
@@ -149,8 +156,9 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
   return (
     <div className="card">
       <div className="card-head"><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
-      {err && <p className="error small">{err}</p>}
-      {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{num(r.rul_days)} days</b>{r.rul_range_days ? ` (10–90 %: ${num(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : num(r.rul_range_days[1])} days)` : ''}</>
+      {!r && (!err || err === 'busy') && <p className="muted small">Calculating… the ML worker is busy; this card fills in by itself.</p>}
+      {err && err !== 'busy' && <p className="error small">{err}</p>}
+      {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{days(r.rul_days)}</b>{r.rul_range_days ? ` (10–90 %: ${days(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : days(r.rul_range_days[1])})` : ''}</>
         : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
         {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}
         {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}
@@ -214,4 +222,12 @@ function GoldenForm({ machine, onDone }: { machine: number; onDone: () => void }
       <div><button className="primary" disabled={sel.length < 3 || busy} onClick={save}>{busy ? 'Building ...' : `Build from ${sel.length} batches`}</button></div>
     </div>
   );
+}
+
+/** The tags that contributed most to an anomaly finding, as small bars (from the finding itself, no click needed). */
+export function TopTags({ detail }: { detail: Record<string, unknown> }) {
+  const top = (detail?.top as { tag: string; c: number }[] | undefined) ?? [];
+  if (!top.length) return null;
+  const max = Math.max(...top.map((x) => x.c), 1e-9);
+  return <div className="toptags">{top.map((x) => <div key={x.tag} className="small"><span>{x.tag}</span><span className="bar-h"><i style={{ width: `${(x.c / max) * 100}%` }} /></span></div>)}</div>;
 }

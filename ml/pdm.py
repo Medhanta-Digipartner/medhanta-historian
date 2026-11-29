@@ -142,7 +142,10 @@ def analyze(t, v, running=None, threshold: float | None = None, threshold_rel: f
         if mk.sum() >= 12:
             c = crossing(fit_trend(tt[mk], yy[mk], med, sgn), thr, med, sgn)
             ruls.append(np.inf if c is None else c)   # crossing is already in days from now
-    rul = float(np.median(ruls)) if ruls else None
+    # The estimate is the crossing of the CURRENT fit (the curve the screen draws), so number and chart agree; the fits
+    # at -6/-12/-18 h only steady the status: it is "alarm"/"warn" when their median says so too.
+    rul = float(ruls[0]) if ruls else None
+    rul_med = float(np.median(ruls)) if ruls else None
     rul = None if rul is None or not np.isfinite(rul) else max(rul, 0.0)
     rng = np.random.default_rng(seed)
     boots = []
@@ -161,12 +164,16 @@ def analyze(t, v, running=None, threshold: float | None = None, threshold_rel: f
     out["rul_days"] = None if rul is None else round(float(rul), 2)
     if boots:
         lo, hi = np.percentile(boots, [10, 90])
+        if rul is not None:                            # the range always contains the estimate it is shown with
+            lo, hi = min(lo, rul), max(hi, rul)
         out["rul_range_days"] = [round(float(lo), 2), None if not np.isfinite(hi) else round(float(hi), 2)]
-    if rul is None:
+    # status from the steadier of the two (current fit, median of the recent fits): one noisy hour moves neither alone
+    steady = None if rul is None else (rul if rul_med is None or not np.isfinite(rul_med) else max(rul, rul_med))
+    if steady is None:
         out["status"] = "watch"
-    elif rul <= alarm_days:
+    elif steady <= alarm_days:
         out["status"] = "alarm"
-    elif rul <= warn_days:
+    elif steady <= warn_days:
         out["status"] = "warn"
     else:
         out["status"] = "watch"

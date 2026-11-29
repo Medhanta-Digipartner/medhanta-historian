@@ -16,6 +16,8 @@ export function dur(s: number | null | undefined) {
   if (s < 86400 * 2) return `${(s / 3600).toFixed(1)} h`;
   return `${(s / 86400).toFixed(1)} d`;
 }
+/** A time span given in days, as people say it: "8 h", "2.6 days". */
+export const days = (d: number | null | undefined) => (d == null ? '-' : d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1)} days`);
 export const ago = (d: string | null | undefined) => (d ? dur((Date.now() - new Date(d).getTime()) / 1000) + ' ago' : 'never');
 export const short = (name: string) => name.slice(name.indexOf('.') + 1);
 /** Limit state of a value: ok | alert | action | none */
