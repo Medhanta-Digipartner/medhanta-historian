@@ -160,8 +160,11 @@ export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefin
 /** Once, after the simulated history and the limits are in: the alarm engine runs over the whole history, so past
  *  excursions show at once. Those that ended more than 3 days ago are acknowledged by "demo seed"; newer ones wait
  *  for a person. */
+const HISTORY_ALARM_PASS = 2;   // 2: pass no longer blocked by newer live alarms
 async function demoHistoryAlarms(sql: Sql, log: (m: string) => void) {
-  const [done] = await sql`select 1 from audit_log where action = 'demo.history_alarms' limit 1`;
+  // Once per pass version: the pass adds nothing twice, so a new version (a fix to the alarm engine) runs it once more
+  // over the history and only adds what the earlier pass missed.
+  const [done] = await sql`select 1 from audit_log where action = 'demo.history_alarms' and new_value->>'pass' = ${String(HISTORY_ALARM_PASS)} limit 1`;
   if (done) return;
   const [h] = await sql<{ oldest: Date | null; limited: number }[]>`select (select min(bucket) from rollup_1h) as oldest,
     (select count(*)::int from current_limits) as limited`;
@@ -171,7 +174,7 @@ async function demoHistoryAlarms(sql: Sql, log: (m: string) => void) {
   const acked = await sql`insert into alarm_acks (alarm_id, user_id, user_name, comment)
     select a.id, null, ${SEED.fullName}, 'Past excursion in the simulated history (demo seed)' from alarms a
     where a.end_ts < now() - interval '3 days' and not exists (select from alarm_acks k where k.alarm_id = a.id) returning alarm_id`;
-  await audit(sql, { actor: SEED, action: 'demo.history_alarms', objectType: 'alarm', new: { opened, acknowledgedBySeed: acked.length }, reason: REASON });
+  await audit(sql, { actor: SEED, action: 'demo.history_alarms', objectType: 'alarm', new: { pass: HISTORY_ALARM_PASS, opened, acknowledgedBySeed: acked.length }, reason: REASON });
   log(`demo: alarm engine ran over the history: ${opened} alarm changes, ${acked.length} old ones acknowledged by the demo seed`);
 }
 

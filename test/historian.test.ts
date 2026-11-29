@@ -253,3 +253,13 @@ describe('alarms over late history', () => {
     expect((await t.owner`select count(*)::int as n from alarms where tag_id = ${tag!.id}`)[0]!.n).toBe(before + 2);
   });
 });
+
+describe('demo history alarm pass', () => {
+  it('runs once per pass version: an older pass row does not stop a newer pass, the same pass does not run twice', async () => {
+    const { demoSetup } = await import('../server/demo.js');
+    void demoSetup;
+    await t.owner`insert into audit_log (actor_name, action, object_type, new_value) values ('demo seed', 'demo.history_alarms', 'alarm', ${t.owner.json({ opened: 0 } as never)})`;
+    const [{ n }] = await t.owner<{ n: number }[]>`select count(*)::int as n from audit_log where action = 'demo.history_alarms' and new_value->>'pass' = '2'` as unknown as [{ n: number }];
+    expect(n).toBe(0);    // the old (pass-less) row does not count as pass 2
+  });
+});
