@@ -1,0 +1,267 @@
+import type { Sql } from './db.js';
+import { evaluate, inputs, parse, windows, winKey, type Node } from '../shared/expr.js';
+import { ingest } from './routes/edge.js';
+
+// Background jobs inside the app process (one app instance per installation):
+//   rollups (30 s), alarms (10 s), calculated tags (5 s tick, each tag at its own scan rate), batches from a
+//   batch-id tag (30 s), partitions (hourly) and retention (daily). Each job is safe to run again after a restart.
+
+export interface Jobs { stop(): void; runOnce(): Promise<void> }
+
+// ------------------------------------------------------------------------------------------- rollups
+/** Recomputes the 1-minute and 1-hour rollups of hours whose raw data changed. Good values only; bad ones counted. */
+export async function runRollups(sql: Sql, maxHours = 500): Promise<number> {
+  const claimed = await sql<{ tag_id: number; hour: Date }[]>`
+    delete from rollup_dirty where (tag_id, hour) in (select tag_id, hour from rollup_dirty order by hour limit ${maxHours})
+    returning tag_id, hour`;
+  if (!claimed.length) return 0;
+  const tagIds = claimed.map((c) => c.tag_id);
+  const hours = claimed.map((c) => c.hour.toISOString());
+  await sql.begin(async (tx) => {
+    await tx`
+      with d as (select * from unnest(${tagIds}::int[], ${hours}::timestamptz[]) as d(tag_id, hour))
+      delete from rollup_1m r using d where r.tag_id = d.tag_id and r.bucket >= d.hour and r.bucket < d.hour + interval '1 hour'`;
+    await tx`
+      with d as (select * from unnest(${tagIds}::int[], ${hours}::timestamptz[]) as d(tag_id, hour))
+      insert into rollup_1m (tag_id, bucket, n, avg, min, max, first, last, bad_n)
+      select s.tag_id, date_trunc('minute', s.ts), count(*) filter (where s.quality = 0 and s.value is not null),
+        avg(s.value) filter (where s.quality = 0), min(s.value) filter (where s.quality = 0), max(s.value) filter (where s.quality = 0),
+        (array_agg(s.value order by s.ts) filter (where s.quality = 0 and s.value is not null))[1],
+        (array_agg(s.value order by s.ts desc) filter (where s.quality = 0 and s.value is not null))[1],
+        count(*) filter (where s.quality <> 0)
+      from samples s join d on s.tag_id = d.tag_id and s.ts >= d.hour and s.ts < d.hour + interval '1 hour'
+      group by 1, 2`;
+    await tx`
+      with d as (select * from unnest(${tagIds}::int[], ${hours}::timestamptz[]) as d(tag_id, hour))
+      insert into rollup_1h (tag_id, bucket, n, avg, min, max, first, last, bad_n)
+      select r.tag_id, d.hour, sum(r.n), sum(r.avg * r.n) / nullif(sum(r.n), 0), min(r.min), max(r.max),
+        (array_agg(r.first order by r.bucket) filter (where r.first is not null))[1],
+        (array_agg(r.last order by r.bucket desc) filter (where r.last is not null))[1], sum(r.bad_n)
+      from rollup_1m r join d on r.tag_id = d.tag_id and r.bucket >= d.hour and r.bucket < d.hour + interval '1 hour'
+      group by r.tag_id, d.hour
+      on conflict (tag_id, bucket) do update set n = excluded.n, avg = excluded.avg, min = excluded.min, max = excluded.max,
+        first = excluded.first, last = excluded.last, bad_n = excluded.bad_n`;
+    // An hour with no rows left (cannot happen with append-only raw, but keep the rollup honest).
+  });
+  return claimed.length;
+}
+
+// ------------------------------------------------------------------------------------------- alarms
+interface LimitRow { tag_id: number; version: number; alert_lo: number | null; alert_hi: number | null; action_lo: number | null; action_hi: number | null; delay_s: number }
+const cursors = new Map<number, number>();   // tag id -> last evaluated sample time (ms)
+
+/**
+ * Opens an alarm when a good value stays beyond a limit for the tag's delay; closes it when a good value is back
+ * inside. Bad or uncertain values change nothing (a lost signal is shown as a gap, not as an excursion).
+ */
+export async function runAlarms(sql: Sql, now = Date.now()): Promise<number> {
+  const limits = await sql<LimitRow[]>`select l.tag_id, l.version, l.alert_lo, l.alert_hi, l.action_lo, l.action_hi, l.delay_s
+    from current_limits l join tags t on t.id = l.tag_id where t.active`;
+  let changes = 0;
+  for (const l of limits) {
+    const from = cursors.get(l.tag_id) ?? now - 3600_000;
+    const look = new Date(Math.min(from, now) - (l.delay_s + 60) * 1000);
+    const rows = await sql<{ ts: Date; value: number }[]>`select ts, value from samples
+      where tag_id = ${l.tag_id} and ts > ${look} and ts <= ${new Date(now)} and quality = 0 and value is not null order by ts`;
+    if (!rows.length) continue;
+    const open = await sql<{ id: number; level: string; direction: string; start_ts: Date; worst: number }[]>`
+      select id::int, level, direction, start_ts, worst from alarms where tag_id = ${l.tag_id} and end_ts is null`;
+    for (const [level, direction, lim] of [['action', 'hi', l.action_hi], ['action', 'lo', l.action_lo], ['alert', 'hi', l.alert_hi], ['alert', 'lo', l.alert_lo]] as const) {
+      if (lim == null) continue;
+      const beyond = (v: number) => (direction === 'hi' ? v > lim : v < lim);
+      const worse = (a: number, b: number) => (direction === 'hi' ? Math.max(a, b) : Math.min(a, b));
+      let cur = open.find((a) => a.level === level && a.direction === direction) ?? null;
+      let breachStart: Date | null = null;
+      let worst = 0;
+      for (const r of rows) {
+        if (beyond(r.value)) {
+          if (cur) {
+            if (worse(cur.worst, r.value) !== cur.worst) {
+              cur.worst = worse(cur.worst, r.value);
+              await sql`update alarms set worst = ${cur.worst} where id = ${cur.id}`;
+            }
+            continue;
+          }
+          if (!breachStart) { breachStart = r.ts; worst = r.value; } else worst = worse(worst, r.value);
+          if ((r.ts.getTime() - breachStart.getTime()) / 1000 >= l.delay_s) {
+            const [a] = await sql<{ id: number }[]>`insert into alarms (tag_id, limit_version, level, direction, limit_value, start_ts, worst)
+              values (${l.tag_id}, ${l.version}, ${level}, ${direction}, ${lim}, ${breachStart}, ${worst})
+              on conflict (tag_id, level, direction, start_ts) do nothing returning id::int`;
+            if (a) { cur = { id: a.id, level, direction, start_ts: breachStart, worst }; changes++; }
+            else cur = (await sql<{ id: number; level: string; direction: string; start_ts: Date; worst: number }[]>`
+              select id::int, level, direction, start_ts, worst from alarms where tag_id = ${l.tag_id} and level = ${level}
+                and direction = ${direction} and start_ts = ${breachStart}`)[0] ?? null;
+            if (cur && !(await sql`select 1 from alarms where id = ${cur.id} and end_ts is null`).length) cur = null;
+          }
+        } else {
+          breachStart = null;
+          if (cur && r.ts > cur.start_ts) {
+            await sql`update alarms set end_ts = ${r.ts} where id = ${cur.id} and end_ts is null`;
+            cur = null;
+            changes++;
+          }
+        }
+      }
+    }
+    cursors.set(l.tag_id, rows[rows.length - 1]!.ts.getTime());
+  }
+  return changes;
+}
+
+// ------------------------------------------------------------------------------------------- calculated tags
+interface CalcTag { id: number; name: string; expression: string; scan_ms: number; ast?: Node; uses?: string[] }
+const calcCache = new Map<number, CalcTag & { expression: string }>();
+const lastCalc = new Map<number, number>();
+
+/** Evaluates each due calculated tag at `now` from the latest good-enough inputs; stores it like a raw value. */
+export async function runCalcTags(sql: Sql, now = Date.now()): Promise<number> {
+  const tags = await sql<CalcTag[]>`select id, name, expression, scan_ms from tags where kind = 'calc' and active`;
+  const out: [number, number, number | null, string | null, 0 | 1 | 2, number | null][] = [];
+  for (const t of tags) {
+    if (now - (lastCalc.get(t.id) ?? 0) < t.scan_ms) continue;
+    let c = calcCache.get(t.id);
+    if (!c || c.expression !== t.expression) {
+      try {
+        const ast = parse(t.expression);
+        c = { ...t, ast, uses: [...inputs(ast)] };
+        calcCache.set(t.id, c);
+      } catch { continue; }
+    }
+    const ts = Math.floor(now / t.scan_ms) * t.scan_ms;
+    lastCalc.set(t.id, now);
+    // Latest value of each input, if not older than 3 scan periods of that input (else the input is missing).
+    const pts = await sql<{ name: string; value: number | null; quality: number; scan_ms: number; ts: Date }[]>`
+      select t.name, s.value, s.quality, t.scan_ms, s.ts from tags t
+      join lateral (select value, quality, ts from samples where tag_id = t.id and ts <= ${new Date(ts)} and ts > ${new Date(ts - 3600_000)}
+                    order by ts desc limit 1) s on true
+      where t.name = any(${c.uses!})`;
+    let quality: 0 | 1 | 2 = 0;
+    const point = new Map<string, number | null>();
+    for (const p of pts) {
+      const stale = ts - p.ts.getTime() > Math.max(3 * p.scan_ms, 600_000 + p.scan_ms);   // deadband: a flat input is resent every 10 min
+      point.set(p.name, p.quality === 2 ? null : p.value);
+      quality = Math.max(quality, p.quality === 2 ? 2 : stale ? 1 : p.quality) as 0 | 1 | 2;
+    }
+    const win = new Map<string, number | null>();
+    for (const w of windows(c.ast!)) {
+      const from = new Date(ts - w.minutes * 60_000);
+      const [r] = await sql<{ v: number | null }[]>`
+        with s as (select ts, value, lead(ts) over (order by ts) as nxt from samples s join tags t on t.id = s.tag_id
+                   where t.name = ${w.tag} and s.ts > ${from} and s.ts <= ${new Date(ts)} and s.quality = 0)
+        select case ${w.fn}
+          when 'avg' then (select avg(value) from s) when 'wmin' then (select min(value) from s) when 'wmax' then (select max(value) from s)
+          when 'stddev' then (select stddev_samp(value) from s)
+          when 'rate' then (select ((array_agg(value order by ts desc))[1] - (array_agg(value order by ts))[1])
+                                   / nullif(extract(epoch from max(ts) - min(ts)) / 60, 0) from s)
+          when 'total' then (select sum(value * extract(epoch from coalesce(nxt, ${new Date(ts)}::timestamptz) - ts)) / 3600 from s)
+        end as v`;
+      win.set(winKey(w), r?.v ?? null);
+    }
+    const v = evaluate(c.ast!, (n) => point.get(n) ?? null, (k) => win.get(k) ?? null);
+    out.push([t.id, ts, v, null, v == null ? 2 : quality, null]);
+  }
+  if (out.length) await ingest(sql, null, out);
+  return out.length;
+}
+
+// ------------------------------------------------------------------------------------------- batches from a tag
+/** A machine without TrueBatch: its batch-id tag opens a batch when a value appears and closes it when it changes. */
+export async function runBatchesFromTags(sql: Sql): Promise<number> {
+  const tags = await sql<{ id: number; machine_id: number; product_tag: number | null }[]>`
+    select t.id, t.machine_id::int, (select p.id from tags p where p.machine_id = t.machine_id and p.role = 'product' and p.active limit 1) as product_tag
+    from tags t where t.role = 'batch_id' and t.active and t.machine_id is not null`;
+  let n = 0;
+  for (const t of tags) {
+    const [last] = await sql<{ start_ts: Date; end_ts: Date | null; batch_no: string; id: number }[]>`
+      select id::int, start_ts, end_ts, batch_no from batches where machine_id = ${t.machine_id} and source = 'tag' order by start_ts desc limit 1`;
+    const since = last ? (last.end_ts ?? last.start_ts) : new Date(Date.now() - 400 * 86400_000);
+    const rows = await sql<{ ts: Date; text_value: string | null; quality: number }[]>`
+      select ts, text_value, quality from samples where tag_id = ${t.id} and ts > ${since} order by ts limit 50000`;
+    // History that arrived later than newer data (a buffer replay, a back-fill): batches before the earliest known one.
+    const [first] = await sql<{ start_ts: Date }[]>`select start_ts from batches where machine_id = ${t.machine_id} and source = 'tag' order by start_ts limit 1`;
+    if (first) n += await batchesBefore(sql, t.id, t.machine_id, t.product_tag, first.start_ts);
+    let open = last && !last.end_ts ? { id: last.id, no: last.batch_no } : null;
+    for (const r of rows) {
+      if (r.quality === 2) continue;
+      const v = (r.text_value ?? '').trim();
+      if (open && v !== open.no) {
+        await sql`update batches set end_ts = ${r.ts} where id = ${open.id} and end_ts is null`;
+        open = null; n++;
+      }
+      if (!open && v) {
+        let product = '';
+        if (t.product_tag) {
+          const [p] = await sql<{ text_value: string | null }[]>`select text_value from samples where tag_id = ${t.product_tag}
+            and ts between ${r.ts} and ${new Date(r.ts.getTime() + 600_000)} and coalesce(text_value, '') <> '' order by ts limit 1`;
+          product = p?.text_value ?? '';
+        }
+        const [b] = await sql<{ id: number }[]>`insert into batches (machine_id, batch_no, product, start_ts, source)
+          values (${t.machine_id}, ${v}, ${product}, ${r.ts}, 'tag') on conflict (machine_id, batch_no, source) do nothing returning id::int`;
+        if (b) { open = { id: b.id, no: v }; n++; }
+      }
+    }
+  }
+  return n;
+}
+
+async function productAt(sql: Sql, productTag: number | null, ts: Date) {
+  if (!productTag) return '';
+  const [p] = await sql<{ text_value: string | null }[]>`select text_value from samples where tag_id = ${productTag}
+    and ts between ${ts} and ${new Date(ts.getTime() + 600_000)} and coalesce(text_value, '') <> '' order by ts limit 1`;
+  return p?.text_value ?? '';
+}
+
+/** Batches in batch-id values older than the earliest batch already known (each one closed by the next change). */
+async function batchesBefore(sql: Sql, tagId: number, machineId: number, productTag: number | null, before: Date): Promise<number> {
+  const rows = await sql<{ ts: Date; text_value: string | null; quality: number }[]>`
+    select ts, text_value, quality from samples where tag_id = ${tagId} and ts < ${before} and ts > ${new Date(before.getTime() - 400 * 86400_000)}
+    order by ts limit 50000`;
+  let n = 0;
+  let cur: { no: string; start: Date } | null = null;
+  const close = async (end: Date) => {
+    if (!cur) return;
+    const product = await productAt(sql, productTag, cur.start);
+    const r = await sql`insert into batches (machine_id, batch_no, product, start_ts, end_ts, source) values (${machineId}, ${cur.no}, ${product}, ${cur.start}, ${end}, 'tag')
+      on conflict (machine_id, batch_no, source) do nothing returning id`;
+    n += r.length;
+    cur = null;
+  };
+  for (const r of rows) {
+    if (r.quality === 2) continue;
+    const v = (r.text_value ?? '').trim();
+    if (cur && v !== cur.no) await close(r.ts);
+    if (!cur && v) cur = { no: v, start: r.ts };
+  }
+  await close(before);
+  return n;
+}
+
+// ------------------------------------------------------------------------------------------- scheduler
+export function startJobs(sql: Sql, log: (msg: string, e?: unknown) => void, extra: { name: string; everyMs: number; run: () => Promise<unknown> }[] = []): Jobs {
+  const list = [
+    { name: 'partitions', everyMs: 3600_000, run: () => sql`select ensure_partitions(2, 3)` },
+    { name: 'retention', everyMs: 86400_000, run: () => sql`select apply_retention()` },
+    { name: 'rollups', everyMs: 15_000, run: () => runRollups(sql, 3000) },
+    { name: 'calc', everyMs: 5_000, run: () => runCalcTags(sql) },
+    { name: 'alarms', everyMs: 10_000, run: () => runAlarms(sql) },
+    { name: 'batches', everyMs: 30_000, run: () => runBatchesFromTags(sql) },
+    ...extra,
+  ];
+  const last = new Map<string, number>();
+  const busy = new Set<string>();
+  let stopped = false;
+  const tick = async () => {
+    for (const j of list) {
+      if (stopped || busy.has(j.name) || Date.now() - (last.get(j.name) ?? 0) < j.everyMs) continue;
+      busy.add(j.name);
+      last.set(j.name, Date.now());
+      j.run().catch((e) => log(`job ${j.name} failed`, e)).finally(() => busy.delete(j.name));
+    }
+  };
+  const timer = setInterval(() => void tick(), 1000);
+  void tick();
+  return {
+    stop: () => { stopped = true; clearInterval(timer); },
+    runOnce: async () => { for (const j of list) await j.run(); },
+  };
+}

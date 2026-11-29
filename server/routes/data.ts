@@ -1,0 +1,174 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Sql } from '../db.js';
+import { parseId, requirePermission } from '../auth.js';
+import { machineNames, type Master } from '../master.js';
+
+// Trends, batch overlay and reports. A trend picks its source by zoom: raw for short ranges, 1-minute rollups up to
+// a week, 1-hour rollups beyond (each with min/max so a spike is never hidden by averaging).
+
+const RAW_MAX_S = 6 * 3600;
+const MIN_MAX_S = 8 * 86400;
+
+export type Series = { tagId: number; source: 'raw' | '1m' | '1h'; t: number[]; v: (number | null)[]; lo?: (number | null)[]; hi?: (number | null)[];
+  q?: number[]; text?: (string | null)[] };
+
+export async function series(sql: Sql, tagId: number, from: Date, to: Date, force?: 'raw' | '1m' | '1h'): Promise<Series> {
+  const span = (to.getTime() - from.getTime()) / 1000;
+  const source = force ?? (span <= RAW_MAX_S ? 'raw' : span <= MIN_MAX_S ? '1m' : '1h');
+  if (source === 'raw') {
+    const rows = await sql<{ t: number; v: number | null; x: string | null; q: number }[]>`
+      select extract(epoch from ts)::float8 as t, value as v, text_value as x, quality as q from samples
+      where tag_id = ${tagId} and ts >= ${from} and ts <= ${to} order by ts limit 200000`;
+    return { tagId, source, t: rows.map((r) => r.t), v: rows.map((r) => (r.q === 2 ? null : r.v)), q: rows.map((r) => r.q),
+      ...(rows.some((r) => r.x != null) ? { text: rows.map((r) => r.x) } : {}) };
+  }
+  const table = source === '1m' ? sql`rollup_1m` : sql`rollup_1h`;
+  const rows = await sql<{ t: number; v: number | null; lo: number | null; hi: number | null }[]>`
+    select extract(epoch from bucket)::float8 as t, avg as v, min as lo, max as hi from ${table}
+    where tag_id = ${tagId} and bucket >= ${from} and bucket <= ${to} order by bucket`;
+  return { tagId, source, t: rows.map((r) => r.t), v: rows.map((r) => r.v), lo: rows.map((r) => r.lo), hi: rows.map((r) => r.hi) };
+}
+
+/** Step-wise time-weighted statistics of one tag over a window from raw data (good values only). */
+export async function windowStats(sql: Sql, tagId: number, from: Date, to: Date) {
+  const [r] = await sql<{ n: number; avg: number | null; min: number | null; max: number | null; sd: number | null; bad: number }[]>`
+    select count(*) filter (where quality = 0)::int as n, avg(value) filter (where quality = 0) as avg, min(value) filter (where quality = 0) as min,
+      max(value) filter (where quality = 0) as max, stddev_samp(value) filter (where quality = 0) as sd, count(*) filter (where quality <> 0)::int as bad
+    from samples where tag_id = ${tagId} and ts >= ${from} and ts < ${to}`;
+  return r!;
+}
+
+/** Seconds a tag spent outside its limits in a window, from raw values held until the next value. */
+export async function timeOutside(sql: Sql, tagId: number, from: Date, to: Date) {
+  const [r] = await sql<{ alert_s: number; action_s: number; gap_s: number }[]>`
+    with l as (select * from current_limits where tag_id = ${tagId}),
+    s as (
+      select ts, value, quality, least(coalesce(lead(ts) over (order by ts), ${to}::timestamptz), ${to}::timestamptz) as nxt
+      from samples where tag_id = ${tagId} and ts >= ${from} and ts < ${to}
+    )
+    select
+      coalesce(sum(extract(epoch from nxt - ts)) filter (where quality = 0 and ((value < l.alert_lo) or (value > l.alert_hi))), 0)::float8 as alert_s,
+      coalesce(sum(extract(epoch from nxt - ts)) filter (where quality = 0 and ((value < l.action_lo) or (value > l.action_hi))), 0)::float8 as action_s,
+      coalesce(sum(extract(epoch from nxt - ts)) filter (where quality <> 0), 0)::float8 as gap_s
+    from s left join l on true`;
+  return r!;
+}
+
+export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: string) {
+  app.get('/api/trend', { preHandler: requirePermission() }, async (req, reply) => {
+    const q = z.object({ tags: z.string().regex(/^\d+(,\d+){0,11}$/), from: z.coerce.date(), to: z.coerce.date(),
+      source: z.enum(['raw', '1m', '1h']).optional() }).safeParse(req.query);
+    if (!q.success || q.data.to <= q.data.from) return reply.code(400).send({ error: 'invalid', problems: ['Pick up to 12 tags and a time range.'] });
+    const ids = q.data.tags.split(',').map(Number);
+    const meta = await sql<{ id: number; name: string; unit: string; dataType: string }[]>`
+      select t.id, t.name, t.unit, t.data_type as "dataType" from tags t where t.id = any(${ids})`;
+    const limits = await sql`select tag_id as "tagId", alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi"
+      from current_limits where tag_id = any(${ids})`;
+    const alarms = await sql`select id::int, tag_id as "tagId", level, direction, start_ts as "start", end_ts as "end", worst from alarms
+      where tag_id = any(${ids}) and start_ts <= ${q.data.to} and coalesce(end_ts, now()) >= ${q.data.from} order by start_ts limit 500`;
+    const out = [];
+    for (const id of ids) out.push(await series(sql, id, q.data.from, q.data.to, q.data.source));
+    return { tags: meta, limits, alarms, series: out };
+  });
+
+  // Live view of one machine: last value, quality and limit state of each tag, and the last hour as a sparkline.
+  app.get<{ Params: { id: string } }>('/api/machines/:id/live', { preHandler: requirePermission() }, async (req, reply) => {
+    const id = parseId(req.params.id);
+    if (!id) return reply.code(400).send({ error: 'invalid' });
+    const names = await machineNames(sql, master, [id]);
+    const machine = names.get(id);
+    if (!machine) return reply.code(404).send({ error: 'not_found' });
+    const tags = await sql`
+      select t.id, t.name, t.unit, t.description, t.data_type as "dataType", t.kind, t.role, t.tag_group as "group",
+        last.ts, last.value, last.text_value as "text", last.quality, extract(epoch from now() - last.ts)::int as "ageS", t.scan_ms as "scanMs",
+        cs.state as "connState",
+        l.alert_lo as "alertLo", l.alert_hi as "alertHi", l.action_lo as "actionLo", l.action_hi as "actionHi",
+        (select a.level from alarms a where a.tag_id = t.id and a.end_ts is null order by (a.level = 'action') desc limit 1) as "alarm",
+        (select coalesce(json_agg(json_build_array(extract(epoch from r.bucket)::int, round(r.avg::numeric, 4)) order by r.bucket), '[]')
+           from rollup_1m r where r.tag_id = t.id and r.bucket > now() - interval '60 minutes') as spark
+      from tags t
+      left join current_limits l on l.tag_id = t.id
+      left join connection_status cs on cs.connection_id = t.connection_id
+      left join lateral (select ts, value, text_value, quality from samples s where s.tag_id = t.id and s.ts > now() - interval '1 day'
+                         order by ts desc limit 1) last on true
+      where t.machine_id = ${id} and t.active order by t.name`;
+    const [batch] = await sql`select id::int, batch_no as "batchNo", product, start_ts as "start" from batches
+      where machine_id = ${id} and end_ts is null order by start_ts desc limit 1`;
+    const findings = await sql`select id::int, kind, severity, title, start_ts as "start", last_ts as "last", detail from findings
+      where machine_id = ${id} and closed_at is null order by last_ts desc limit 10`;
+    const alarms = await sql`select a.id::int, t.name as tag, a.level, a.direction, a.limit_value as "limit", a.start_ts as "start", a.worst,
+        exists (select from alarm_acks k where k.alarm_id = a.id) as acked
+      from alarms a join tags t on t.id = a.tag_id where t.machine_id = ${id} and a.end_ts is null order by a.start_ts desc`;
+    const conn = await sql`select c.name, c.kind, s.state, s.last_value_at as "lastValueAt", s.last_error as "lastError"
+      from connections c left join connection_status s on s.connection_id = c.id where c.machine_id = ${id}`;
+    return { machine, tags, batch: batch ?? null, findings, alarms, connections: conn, now: new Date() };
+  });
+
+  // ---- batches ----
+  app.get('/api/batches', { preHandler: requirePermission() }, async (req) => {
+    const q = z.object({ machineId: z.coerce.number().int().optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
+    return sql`select b.id::int, b.machine_id::int as "machineId", b.batch_no as "batchNo", b.product, b.start_ts as "start", b.end_ts as "end", b.source,
+      extract(epoch from coalesce(b.end_ts, now()) - b.start_ts)::int as "durationS"
+      from batches b where ${q.machineId ? sql`b.machine_id = ${q.machineId}` : sql`true`} order by b.start_ts desc limit ${q.limit}`;
+  });
+
+  // Overlay: one tag over several batches, time measured from each batch start (1-minute means; raw for <2 h batches).
+  app.get('/api/batch-overlay', { preHandler: requirePermission() }, async (req, reply) => {
+    const q = z.object({ tag: z.coerce.number().int().positive(), batches: z.string().regex(/^\d+(,\d+){0,19}$/) }).safeParse(req.query);
+    if (!q.success) return reply.code(400).send({ error: 'invalid' });
+    const ids = q.data.batches.split(',').map(Number);
+    const bs = await sql<{ id: number; batchNo: string; product: string; start: Date; end: Date | null }[]>`
+      select id::int, batch_no as "batchNo", product, start_ts as "start", end_ts as "end" from batches where id = any(${ids}) order by start_ts`;
+    const out = [];
+    for (const b of bs) {
+      const end = b.end ?? new Date();
+      const s = await series(sql, q.data.tag, b.start, end, '1m');
+      const t0 = b.start.getTime() / 1000;
+      out.push({ batch: b, t: s.t.map((t) => t - t0), v: s.v });
+    }
+    return { tagId: q.data.tag, batches: out };
+  });
+
+  // ---- reports ----
+  // Daily: each tag of a machine (or all): min/max/avg, time outside alert/action limits, bad-quality time, alarms.
+  app.get('/api/reports/daily', { preHandler: requirePermission() }, async (req, reply) => {
+    const q = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), machineId: z.coerce.number().int().optional() }).safeParse(req.query);
+    if (!q.success) return reply.code(400).send({ error: 'invalid' });
+    const [w] = await sql<{ from: Date; to: Date }[]>`
+      select (${q.data.day}::date::timestamp at time zone ${tz}) as "from", ((${q.data.day}::date + 1)::timestamp at time zone ${tz}) as "to"`;
+    return report(sql, master, w!.from, w!.to, q.data.machineId ?? null, { title: `Daily report ${q.data.day}`, tz });
+  });
+  app.get<{ Params: { id: string } }>('/api/reports/batch/:id', { preHandler: requirePermission() }, async (req, reply) => {
+    const id = parseId(req.params.id);
+    const [b] = id ? await sql<{ machine_id: number; batch_no: string; product: string; start_ts: Date; end_ts: Date | null }[]>`
+      select machine_id::int, batch_no, product, start_ts, end_ts from batches where id = ${id}` : [];
+    if (!b) return reply.code(404).send({ error: 'not_found' });
+    return report(sql, master, b.start_ts, b.end_ts ?? new Date(), b.machine_id,
+      { title: `Batch report ${b.batch_no}${b.product ? ` (${b.product})` : ''}`, tz, batch: { id, batchNo: b.batch_no, product: b.product, running: !b.end_ts } });
+  });
+}
+
+async function report(sql: Sql, master: Master, from: Date, to: Date, machineId: number | null, extra: Record<string, unknown>) {
+  const tags = await sql<{ id: number; name: string; unit: string; description: string; machine_id: number | null; data_type: string }[]>`
+    select id, name, unit, description, machine_id::int, data_type from tags
+    where active and data_type = 'number' and ${machineId ? sql`machine_id = ${machineId}` : sql`true`} order by name`;
+  const rows = [];
+  for (const t of tags) {
+    const st = await windowStats(sql, t.id, from, to);
+    const out = await timeOutside(sql, t.id, from, to);
+    const [lim] = await sql`select alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi", version
+      from current_limits where tag_id = ${t.id}`;
+    rows.push({ tagId: t.id, name: t.name, unit: t.unit, description: t.description, machineId: t.machine_id, ...st,
+      alertS: out.alert_s, actionS: out.action_s, gapS: out.gap_s, limits: lim ?? null });
+  }
+  const alarms = await sql`select a.id::int, t.name as tag, a.level, a.direction, a.limit_value as "limit", a.start_ts as "start", a.end_ts as "end", a.worst,
+      k.user_name as "ackBy", k.at as "ackAt", k.comment as "ackComment"
+    from alarms a join tags t on t.id = a.tag_id left join alarm_acks k on k.alarm_id = a.id
+    where a.start_ts < ${to} and coalesce(a.end_ts, now()) >= ${from} and ${machineId ? sql`t.machine_id = ${machineId}` : sql`true`}
+    order by a.start_ts`;
+  const findings = await sql`select id::int, kind, severity, title, start_ts as "start", last_ts as "last" from findings
+    where start_ts < ${to} and last_ts >= ${from} and ${machineId ? sql`machine_id = ${machineId}` : sql`true`} order by start_ts`;
+  const machine = machineId ? (await machineNames(sql, master, [machineId])).get(machineId) ?? null : null;
+  return { ...extra, from, to, generatedAt: new Date(), machine, tags: rows, alarms, findings };
+}

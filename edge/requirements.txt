@@ -1,0 +1,6 @@
+# Collector + simulated plant (pinned)
+httpx==0.29.0
+asyncua==2.1.0
+paho-mqtt==2.2.0
+amqtt==0.12.2
+numpy==2.5.5

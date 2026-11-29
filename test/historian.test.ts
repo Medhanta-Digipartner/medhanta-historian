@@ -1,0 +1,197 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { addEquipment, call, freshApp, login, person, sign, type TestApp } from './helpers.js';
+import { runAlarms, runBatchesFromTags, runCalcTags, runRollups } from '../server/jobs.js';
+import { ExprError, evaluate, parse } from '../shared/expr.js';
+import { parseRegisterMap } from '../shared/registers.js';
+
+const ALL = ['historian.data.read', 'historian.alarm.ack', 'historian.connection.edit', 'historian.tag.edit', 'historian.limit.sign',
+  'historian.model.train', 'historian.model.approve', 'historian.audit.read'];
+let t: TestApp;
+let eng: string, qa: string, op: string;
+let machineId: number, collector: { name: string; key: string }, connId: number;
+const edge = (method: 'GET' | 'POST', url: string, payload?: object, key = collector.key) =>
+  t.app.inject({ method, url, headers: { authorization: `Bearer ${collector.name}:${key}` }, ...(payload ? { payload } : {}) });
+
+beforeAll(async () => {
+  t = await freshApp();
+  person('eng.one', ALL.filter((p) => p !== 'historian.limit.sign' && p !== 'historian.model.approve'));
+  person('qa.one', ['historian.data.read', 'historian.limit.sign', 'historian.alarm.ack', 'historian.model.approve']);
+  person('op.one', ['historian.alarm.ack']);
+  person('nobody', ['other.product.read']);
+  eng = (await login(t.app, 'eng.one')).cookie;
+  qa = (await login(t.app, 'qa.one')).cookie;
+  op = (await login(t.app, 'op.one')).cookie;
+  const item = addEquipment(t.master, 'PUMP-07');
+  machineId = (await call(t.app, eng, 'POST', '/api/machines', { itemId: item })).json().id;
+  collector = (await call(t.app, eng, 'POST', '/api/collectors', { name: 'edge-t' })).json();
+  connId = (await call(t.app, eng, 'POST', '/api/connections', { collectorId: 1, name: 'Pump MQTT', kind: 'mqtt', endpoint: '127.0.0.1:1883', machineId })).json().id;
+});
+afterAll(async () => { await t?.close(); });
+
+describe('PL-01 sign-on and rights', () => {
+  it('PL-01 refuses a person with no historian permission', async () => {
+    const r = await login(t.app, 'nobody');
+    expect(r.res.statusCode).toBe(403);
+    expect(r.cookie).toBe('');
+  });
+  it('PL-01 any historian right includes the base read right', async () => {
+    const r = await call(t.app, op, 'GET', '/api/me');
+    expect(r.json().permissions).toContain('historian.data.read');
+  });
+  it('PL-01 each action checks its permission on the server', async () => {
+    const r = await call(t.app, op, 'POST', '/api/connections', { collectorId: 1, name: 'x', kind: 'mqtt', endpoint: 'h:1', machineId });
+    expect(r.statusCode).toBe(403);
+  });
+});
+
+describe('PL-08 master data', () => {
+  it('PL-08 refuses an inactive or unknown machine at write time', async () => {
+    const inactive = addEquipment(t.master, 'OLD-01', 'Pump', false);
+    expect((await call(t.app, eng, 'POST', '/api/machines', { itemId: inactive })).statusCode).toBe(400);
+    expect((await call(t.app, eng, 'POST', '/api/machines', { itemId: '00000000-0000-4000-8000-000000000000' })).statusCode).toBe(400);
+  });
+  it('PL-08 shows connection off and writes nothing when master data is cut', async () => {
+    t.master.cut = true;
+    const r = await call(t.app, eng, 'GET', '/api/machines');
+    t.master.cut = false;
+    expect(r.statusCode).toBe(503);
+    expect(r.json().problems[0]).toMatch(/Connection to master data is off/);
+  });
+});
+
+describe('collector API and raw data', () => {
+  let tagId: number;
+  it('imports tags from a browse result (names from the machine, not typed)', async () => {
+    const r = await call(t.app, eng, 'POST', '/api/tags/import', { connectionId: connId, items: [
+      { ref: 'Utilities/EDGE/PUMP-07/VibRMS', name: 'VibRMS', unit: 'mm/s' }, { ref: 'Utilities/EDGE/PUMP-07/Running', name: 'Running', dataType: 'bool' }] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().tags.map((x: { name: string }) => x.name)).toEqual(['PUMP-07.VibRMS', 'PUMP-07.Running']);
+    tagId = r.json().tags[0].id;
+  });
+  it('refuses an unknown collector key', async () => {
+    expect((await edge('GET', '/edge/v1/config', undefined, 'x'.repeat(32))).statusCode).toBe(401);
+  });
+  it('gives the collector its connections and tags, nothing to write', async () => {
+    const c = (await edge('GET', '/edge/v1/config')).json();
+    expect(c.connections[0].tags.map((x: { source_ref: string }) => x.source_ref)).toContain('Utilities/EDGE/PUMP-07/VibRMS');
+  });
+  it('stores values with source time and quality; a resent buffer adds nothing twice', async () => {
+    const now = Date.now() - 120_000;
+    const rows = [[tagId, now, 1.5, null, 0, null], [tagId, now + 1000, 1.6, null, 0, null], [tagId, now + 2000, null, null, 2, 2147483648]];
+    expect((await edge('POST', '/edge/v1/samples', { samples: rows })).json().accepted).toBe(3);
+    expect((await edge('POST', '/edge/v1/samples', { samples: rows })).json().accepted).toBe(0);
+    const s = await t.owner`select value, quality, status from samples where tag_id = ${tagId} order by ts`;
+    expect(s.map((x) => x.quality)).toEqual([0, 0, 2]);
+    expect(Number(s[2]!.status)).toBe(2147483648);
+  });
+  it('a malformed value is refused (400) so the collector can park it', async () => {
+    expect((await edge('POST', '/edge/v1/samples', { samples: [[tagId, Date.now(), 1, null, 5, null]] })).statusCode).toBe(400);
+  });
+  it('PL-06 raw values cannot be changed or deleted, even by the owner', async () => {
+    await expect(t.owner`update samples set value = 9 where tag_id = ${tagId}`).rejects.toThrow(/insert-only/);
+    await expect(t.owner`delete from samples where tag_id = ${tagId}`).rejects.toThrow(/insert-only/);
+    await expect(t.sql`update samples set value = 9 where tag_id = ${tagId}`).rejects.toThrow();
+  });
+  it('rollups keep good values only, with min/max', async () => {
+    await runRollups(t.sql);
+    const [r] = await t.owner`select sum(n)::int as n, min(min) as lo, max(max) as hi, sum(bad_n)::int as bad from rollup_1m where tag_id = ${tagId}`;
+    expect(r).toMatchObject({ n: 2, lo: 1.5, hi: 1.6, bad: 1 });
+  });
+});
+
+describe('PL-05 e-signature', () => {
+  it('PL-05 limits are set only with a signature by the re-authenticated person', async () => {
+    const [tag] = await t.owner<{ id: number }[]>`select id from tags where name = 'PUMP-07.VibRMS'`;
+    const payload = { tagId: tag!.id, alertLo: null, alertHi: 4.5, actionLo: null, actionHi: 7.1, delayS: 0 };
+    const other = await sign(t.app, qa, 'limits.set', payload, 'eng.one');
+    expect(other.status).toBe(403);                                       // someone else signed in at core
+    expect((await sign(t.app, eng, 'limits.set', payload, 'eng.one')).status).toBe(403);   // engineer lacks the right
+    const ok = await sign(t.app, qa, 'limits.set', payload, 'qa.one');
+    expect(ok.location).toMatch(/^\/#signed=/);
+    const [l] = await t.owner`select l.version, s.signer_name, s.meaning, s.reason from tag_limits l join signatures s on s.id = l.signature_id where l.tag_id = ${tag!.id}`;
+    expect(l).toMatchObject({ version: 1, signer_name: 'QA.ONE', meaning: 'Approved tag limits', reason: 'Test signature' });
+  });
+  it('PL-06 signatures and the audit trail are insert-only', async () => {
+    await expect(t.owner`update signatures set reason = 'x'`).rejects.toThrow(/insert-only/);
+    await expect(t.owner`delete from audit_log`).rejects.toThrow(/insert-only/);
+  });
+});
+
+describe('alarms', () => {
+  it('opens an alarm past a limit, closes it when back inside; an action alarm needs a signature to acknowledge', async () => {
+    const [tag] = await t.owner<{ id: number }[]>`select id from tags where name = 'PUMP-07.VibRMS'`;
+    const t0 = Date.now() - 60_000;
+    const vals = [3, 5, 8, 8.5, 6, 2].map((v, i) => [tag!.id, t0 + i * 5000, v, null, 0, null]);
+    await edge('POST', '/edge/v1/samples', { samples: vals });
+    await runAlarms(t.sql);
+    const a = await t.owner<{ id: number; level: string; worst: number; end_ts: Date | null }[]>`select id::int, level, worst, end_ts from alarms where tag_id = ${tag!.id} order by level`;
+    expect(a.map((x) => [x.level, x.worst, !!x.end_ts])).toEqual([['action', 8.5, true], ['alert', 8.5, true]]);
+    const action = a.find((x) => x.level === 'action')!;
+    expect((await call(t.app, op, 'POST', `/api/alarms/${action.id}/ack`, { comment: 'seen' })).statusCode).toBe(400);
+    const s = await sign(t.app, op, 'alarm.ack', { alarmId: action.id, comment: 'Bearing checked' }, 'op.one');
+    expect(s.location).toMatch(/^\/#signed=/);
+    const alert = a.find((x) => x.level === 'alert')!;
+    expect((await call(t.app, op, 'POST', `/api/alarms/${alert.id}/ack`, { comment: 'seen' })).statusCode).toBe(200);
+  });
+});
+
+describe('calculated tags and batches', () => {
+  it('parses safely and refuses unknown names, code and self-reference', () => {
+    expect(() => parse('process.exit(1)')).toThrow(ExprError);
+    expect(() => parse('[a] +')).toThrow(ExprError);
+    expect(evaluate(parse('if([a] > 2, [a] * 2, 0) + round(1.234, 2)'), (n) => (n === 'a' ? 3 : null), () => null)).toBeCloseTo(7.23);
+    expect(evaluate(parse('[a] / 0'), () => 1, () => null)).toBeNull();
+  });
+  it('a calculated tag is computed from its inputs and audited', async () => {
+    const r = await call(t.app, eng, 'POST', '/api/tags/calc', { name: 'PUMP-07.VibX2', expression: '[PUMP-07.VibRMS] * 2', machineId });
+    expect(r.statusCode).toBe(200);
+    expect((await call(t.app, eng, 'POST', '/api/tags/calc', { name: 'PUMP-07.Bad', expression: '[NOPE.X] + 1' })).statusCode).toBe(400);
+    await runCalcTags(t.sql);
+    const [v] = await t.owner`select value, quality from samples where tag_id = ${r.json().id}`;
+    expect(v!.value).toBeCloseTo(4);
+    const [aud] = await t.owner`select action from audit_log where object_type = 'tag' and object_id = ${String(r.json().id)}`;
+    expect(aud!.action).toBe('tag.calc.add');
+  });
+  it('a batch-id tag opens and closes batches', async () => {
+    const r = await call(t.app, eng, 'POST', '/api/tags/import', { connectionId: connId, items: [{ ref: 'Utilities/EDGE/PUMP-07/Batch', name: 'Batch', dataType: 'text' }] });
+    const id = r.json().tags[0].id;
+    await call(t.app, eng, 'PATCH', `/api/tags/${id}`, { role: 'batch_id', reason: 'batch context' });
+    const t0 = Date.now() - 30_000;
+    await edge('POST', '/edge/v1/samples', { samples: [[id, t0, null, 'B1', 0, null], [id, t0 + 10_000, null, '', 0, null], [id, t0 + 20_000, null, 'B2', 0, null]] });
+    await runBatchesFromTags(t.sql);
+    const b = await t.owner`select batch_no, end_ts is not null as ended from batches order by start_ts`;
+    expect(b.map((x) => [x.batch_no, x.ended])).toEqual([['B1', true], ['B2', false]]);
+  });
+});
+
+describe('read-only to machines', () => {
+  it('a Modbus register map may only use read functions', () => {
+    expect(() => parseRegisterMap('address,name,type,function\n0,A,int16,6\n')).toThrow(/read only/);
+    expect(parseRegisterMap('address,name,type,scale\n0,A,int16,0.1\n')[0]).toMatchObject({ function: 3, scale: 0.1 });
+  });
+});
+
+describe('bundled collector, demo flag, published views', () => {
+  it('the bundled collector gets its key from the installation secrets; only the hash is kept and a new key replaces it (audited)', async () => {
+    const { ensureEdgeCollector, seedUntil } = await import('../server/demo.js');
+    const id = await ensureEdgeCollector(t.sql, 'k'.repeat(30));
+    expect(await ensureEdgeCollector(t.sql, 'k'.repeat(30))).toBe(id);
+    await ensureEdgeCollector(t.sql, 'n'.repeat(30));
+    const [c] = await t.owner`select key_hash from collectors where id = ${id}`;
+    expect(c!.key_hash).not.toContain('nnnn');
+    const ok = await t.app.inject({ method: 'GET', url: '/edge/v1/config', headers: { authorization: `Bearer plant-edge:${'n'.repeat(30)}` } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().seedUntil).toBeNull();                       // not a demo installation: never a simulated back-fill
+    expect(await seedUntil(t.sql, id!)).toBeNull();
+    const [a] = await t.owner`select count(*)::int as n from audit_log where object_type = 'collector' and action = 'collector.key'`;
+    expect(a!.n).toBe(1);
+  });
+  it('PL-08 publishes report views with read_at and data_as_of, by master equipment id', async () => {
+    const [v] = await t.owner`select equipment_id, read_at, data_as_of from report.tag_v1 where name = 'PUMP-07.VibRMS'`;
+    expect(v!.equipment_id).toBeTruthy();
+    const ex = await t.owner`select level, limit_version, read_at, data_as_of from report.excursion_v1`;
+    expect(ex.length).toBeGreaterThan(0);
+    const cols = await t.owner`select table_name from information_schema.views where table_schema = 'report' and table_name like '%_v1'`;
+    expect(cols.map((c) => c.table_name).sort()).toEqual(expect.arrayContaining(['batch_v1', 'excursion_v1', 'finding_v1', 'tag_hourly_v1', 'tag_v1']));
+  });
+});

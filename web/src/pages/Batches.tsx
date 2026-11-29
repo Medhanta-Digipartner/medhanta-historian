@@ -1,0 +1,85 @@
+import { useEffect, useMemo, useState } from 'react';
+import { get } from '../api.js';
+import { dur, when } from '../fmt.js';
+import { Chart, COLORS, type ChartSeries } from '../components/Chart.js';
+import type { Me } from '../App.js';
+
+interface Batch { id: number; machineId: number; batchNo: string; product: string; start: string; end: string | null; durationS: number; source: string }
+interface Model { id: number; machineId: number; kind: string; version: number; params: { product?: string; names?: string[] }; approvedBy: string | null }
+interface GoldenScore { batch: { batch_no: string; product: string }; names: string[]; problems?: string[];
+  score: { deviates: boolean; distance: number; progress: number; reason: string; tags: { tag: string; out_frac: number; worst_sd: number; direction: string | null; first_out_min: number | null }[];
+    bands: { t_min: number[]; batch: number[][]; median: number[][]; lo: number[][]; hi: number[][] } } | null }
+
+export function Batches({ params }: { params: URLSearchParams; me: Me }) {
+  const [machines, setMachines] = useState<{ id: number; code: string; type: string | null }[]>([]);
+  const [machine, setMachine] = useState<number | null>(Number(params.get('machine')) || null);
+  const [batches, setBatches] = useState<Batch[]>([]);
+  const [tags, setTags] = useState<{ id: number; name: string; unit: string; machineId: number; dataType: string }[]>([]);
+  const [tag, setTag] = useState<number | null>(null);
+  const [sel, setSel] = useState<number[]>([]);
+  const [overlay, setOverlay] = useState<{ batches: { batch: Batch; t: number[]; v: (number | null)[] }[] } | null>(null);
+  const [models, setModels] = useState<Model[]>([]);
+  const [gold, setGold] = useState<GoldenScore | null>(null);
+  const [goldErr, setGoldErr] = useState<string | null>(null);
+  useEffect(() => { get<{ id: number; code: string; type: string | null }[]>('/api/machines').then((ms) => {
+    setMachines(ms); if (!machine) setMachine(ms.find((m) => /press/i.test(m.type ?? ''))?.id ?? ms[0]?.id ?? null); }); }, []);
+  useEffect(() => {
+    if (!machine) return;
+    get<Batch[]>(`/api/batches?machineId=${machine}&limit=200`).then((b) => { setBatches(b); setSel(b.filter((x) => x.end).slice(0, 4).map((x) => x.id)); });
+    get<typeof tags>(`/api/tags?machineId=${machine}`).then((t) => { const n = t.filter((x) => x.dataType === 'number'); setTags(n); setTag(n.find((x) => x.name.endsWith('MainForce'))?.id ?? n[0]?.id ?? null); });
+    get<Model[]>(`/api/models?machineId=${machine}`).then((ms) => setModels(ms.filter((m) => m.kind === 'golden')));
+  }, [machine]);
+  useEffect(() => {
+    if (!tag || !sel.length) { setOverlay(null); return; }
+    get<{ batches: { batch: Batch; t: number[]; v: (number | null)[] }[] }>(`/api/batch-overlay?tag=${tag}&batches=${sel.join(',')}`).then(setOverlay);
+  }, [tag, sel]);
+  const series: ChartSeries[] = useMemo(() => (overlay?.batches ?? []).map((b, i) => ({ label: `${b.batch.batchNo} ${b.batch.product}`, t: b.t, v: b.v, color: COLORS[i % COLORS.length]! })), [overlay]);
+  const compare = async (b: Batch) => {
+    const m = models.filter((x) => x.params.product === b.product).sort((a, c) => c.version - a.version)[0];
+    setGold(null); setGoldErr(null);
+    if (!m) { setGoldErr(`No golden batch for ${b.product} yet. Make one in ML insights.`); return; }
+    try { setGold(await get<GoldenScore>(`/api/ml/golden/${m.id}/batch/${b.id}`)); } catch (e) { setGoldErr((e as Error).message); }
+  };
+  const unit = tags.find((t) => t.id === tag)?.unit;
+  return (
+    <>
+      <h1>Batches</h1>
+      <div className="row"><select value={machine ?? ''} onChange={(e) => setMachine(Number(e.target.value))}>{machines.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}</select>
+        <span className="muted small" style={{ alignSelf: 'center' }}>Batches come from the machine's batch-id tag (start when a batch number appears, end when it changes).</span></div>
+      <div className="split">
+        <div>
+          <div className="card">
+            <div className="row" style={{ margin: 0 }}><h2 style={{ flex: 1 }}>Overlay</h2>
+              <select value={tag ?? ''} onChange={(e) => setTag(Number(e.target.value))}>{tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>
+            {series.length ? <Chart series={series} xIsTime={false} height={340} /> : <p className="muted">Tick batches in the list to overlay them.</p>}
+            <p className="muted small">Time from batch start (hours), 1-minute means{unit ? `, ${unit}` : ''}.</p>
+          </div>
+          {(gold || goldErr) && <div className="card">
+            <h2>Golden batch comparison {gold && <>- {gold.batch.batch_no}</>}</h2>
+            {goldErr && <p className="notice">{goldErr}</p>}
+            {gold?.problems && <p className="notice">{gold.problems.join(' ')}</p>}
+            {gold?.score && <>
+              <p><span className={`chip ${gold.score.deviates ? 'chip-warn' : 'chip-ok'}`}>{gold.score.deviates ? 'off the golden profile' : 'inside the golden bands'}</span> {gold.score.reason}</p>
+              <div className="grid2">{gold.names.map((n, j) => (
+                <div key={n}><b className="small">{n}</b><Chart height={180} xIsTime={false} series={[
+                  { label: 'this batch', t: gold.score!.bands.t_min.map((x) => x * 60), v: gold.score!.bands.batch.map((r) => r[j] ?? null), color: '#e8500f' },
+                  { label: 'golden median', t: gold.score!.bands.t_min.map((x) => x * 60), v: gold.score!.bands.median.map((r) => r[j] ?? null),
+                    lo: gold.score!.bands.lo.map((r) => r[j] ?? null), hi: gold.score!.bands.hi.map((r) => r[j] ?? null), color: '#17803d', dash: true }]} />
+                  <span className="muted small">{(() => { const t = gold.score!.tags.find((x) => x.tag === n); return t ? `${(t.out_frac * 100).toFixed(0)} % outside the band, worst ${t.worst_sd} sd` : ''; })()}</span></div>))}</div>
+              <p className="muted small">Batches are aligned to the golden reference with dynamic time warping (a slower or faster batch is compared at the same stage). Band = median ± {''}k robust sd of the golden batches.</p>
+            </>}
+          </div>}
+        </div>
+        <div className="card">
+          <h2>Batches</h2>
+          <div className="table-wrap" style={{ maxHeight: 640, overflow: 'auto' }}><table className="register"><thead><tr><th></th><th>Batch</th><th>Start</th><th>Length</th><th></th></tr></thead><tbody>
+            {batches.map((b) => <tr key={b.id}>
+              <td><input type="checkbox" checked={sel.includes(b.id)} onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id].slice(-12)))} /></td>
+              <td><b>{b.batchNo}</b><div className="muted small">{b.product}{!b.end ? ' · running' : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small">{dur(b.durationS)}</td>
+              <td className="actions-cell compact"><button onClick={() => compare(b)}>Golden</button><a className="button" href={`#/reports?batch=${b.id}`}>Report</a></td></tr>)}
+          </tbody></table></div>
+        </div>
+      </div>
+    </>
+  );
+}

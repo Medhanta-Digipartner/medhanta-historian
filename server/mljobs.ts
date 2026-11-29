@@ -1,0 +1,93 @@
+import type { Sql } from './db.js';
+import type { MlClient } from './ml.js';
+import { analyzePdm, scoreGolden, scoreMspc } from './routes/ml.js';
+
+// Scoring jobs: only APPROVED models (signed) make findings. A finding is a suggestion for a person, never an action.
+//   anomaly: every 5 min, last 6 h scored; an alarm episode becomes (or extends) an 'anomaly' finding with the
+//            tags that contributed most.
+//   pdm:     every hour; status warn/alarm becomes a 'pdm' finding with the remaining-life estimate.
+//   golden:  when a batch ends (and every 15 min for the running batch) a deviation becomes a 'golden' finding.
+
+type Row = { id: number; machine_id: number; kind: string; version: number; params: Record<string, unknown>; body: Record<string, unknown>; approved_signature_id: number | null };
+type Log = (m: string, e?: unknown) => void;
+
+async function latestApproved(sql: Sql, kind: string) {
+  return sql<Row[]>`select distinct on (machine_id, coalesce(params->>'tagId', ''), coalesce(params->>'product', '')) *
+    from models where kind = ${kind} and approved_signature_id is not null
+    order by machine_id, coalesce(params->>'tagId', ''), coalesce(params->>'product', ''), version desc`;
+}
+
+/** Opens a finding, or extends the open one of the same model and kind when it overlaps (within 1 h). */
+async function upsertFinding(sql: Sql, f: { machineId: number; kind: string; modelId: number; start: Date; last: Date; severity: string; title: string; detail: unknown }) {
+  const [open] = await sql<{ id: number }[]>`select id::int from findings where model_id = ${f.modelId} and kind = ${f.kind} and closed_at is null
+    and last_ts > ${new Date(f.start.getTime() - 3600_000)} order by last_ts desc limit 1`;
+  if (open) {
+    await sql`update findings set last_ts = greatest(last_ts, ${f.last}), severity = ${f.severity}, title = ${f.title}, detail = ${sql.json(f.detail as never)} where id = ${open.id}`;
+    return open.id;
+  }
+  const [r] = await sql<{ id: number }[]>`insert into findings (machine_id, kind, model_id, start_ts, last_ts, severity, title, detail)
+    values (${f.machineId}, ${f.kind}, ${f.modelId}, ${f.start}, ${f.last}, ${f.severity}, ${f.title}, ${sql.json(f.detail as never)}) returning id::int`;
+  return r!.id;
+}
+
+export async function runAnomaly(sql: Sql, ml: MlClient, now = Date.now()) {
+  let n = 0;
+  for (const m of await latestApproved(sql, 'mspc')) {
+    const r = await scoreMspc(sql, ml, m, new Date(now - 6 * 3600_000), new Date(now));
+    for (const e of r.episodes ?? []) {
+      // contributions at the episode's worst point say which tags moved
+      const at = (e.start + e.end) / 2;
+      const c = await scoreMspc(sql, ml, m, new Date(e.start * 1000 - 3600_000), new Date(e.end * 1000 + 300_000), at)
+        .then((x) => (x as { contributions?: { t2: number[]; spe: number[] } }).contributions).catch(() => undefined);
+      const names = Object.keys(m.params.names as Record<string, number>);
+      const top = c ? names.map((nm, i) => ({ tag: nm, c: (c.spe[i] ?? 0) + (c.t2[i] ?? 0) })).sort((a, b) => b.c - a.c).slice(0, 3) : [];
+      await upsertFinding(sql, { machineId: m.machine_id, kind: 'anomaly', modelId: m.id, start: new Date(e.start * 1000), last: new Date(e.end * 1000),
+        severity: 'warning', title: `Unusual running${top.length ? `: ${top.map((x) => x.tag).join(', ')}` : ''}`,
+        detail: { episode: e, top, modelVersion: m.version } });
+      n++;
+    }
+  }
+  return n;
+}
+
+export async function runPdm(sql: Sql, ml: MlClient) {
+  let n = 0;
+  for (const m of await latestApproved(sql, 'pdm')) {
+    const r = await analyzePdm(sql, ml, m) as { status: string; rul_days?: number | null; rul_range_days?: (number | null)[] | null; onset?: number | null; note?: string };
+    if (r.status !== 'warn' && r.status !== 'alarm') continue;
+    const tag = String(m.params.tag);
+    const rul = r.rul_days != null && r.rul_days > 0 ? `about ${r.rul_days.toFixed(1)} days left` : 'at or past its failure threshold';
+    await upsertFinding(sql, { machineId: m.machine_id, kind: 'pdm', modelId: m.id, start: new Date((r.onset ?? Date.now() / 1000) * 1000), last: new Date(),
+      severity: r.status === 'alarm' ? 'alarm' : 'warning', title: r.rul_days === 0 ? `Wear: ${tag} ${rul}` : `Wear: ${tag} trending to its limit (${rul})`, detail: r });
+    n++;
+  }
+  return n;
+}
+
+const goldenDone = new Set<string>();
+export async function runGolden(sql: Sql, ml: MlClient) {
+  let n = 0;
+  for (const m of await latestApproved(sql, 'golden')) {
+    const bs = await sql<{ id: number; batch_no: string; end_ts: Date | null }[]>`select id::int, batch_no, end_ts from batches
+      where machine_id = ${m.machine_id} and product = ${String(m.params.product)} and start_ts > now() - interval '2 days' order by start_ts`;
+    for (const b of bs) {
+      const key = `${m.id}:${b.id}`;
+      if (goldenDone.has(key)) continue;
+      const r = await scoreGolden(sql, ml, m, b.id) as { score: { deviates: boolean; distance: number; worst?: unknown; out?: unknown } | null };
+      if (b.end_ts) goldenDone.add(key);
+      if (!r.score?.deviates) continue;
+      await upsertFinding(sql, { machineId: m.machine_id, kind: 'golden', modelId: m.id, start: new Date(), last: new Date(),
+        severity: 'warning', title: `Batch ${b.batch_no} is off the golden profile`, detail: { batchId: b.id, ...r.score } });
+      n++;
+    }
+  }
+  return n;
+}
+
+export function mlJobs(sql: Sql, ml: MlClient, _log: Log) {
+  return [
+    { name: 'ml.anomaly', everyMs: 5 * 60_000, run: () => runAnomaly(sql, ml) },
+    { name: 'ml.pdm', everyMs: 60 * 60_000, run: () => runPdm(sql, ml) },
+    { name: 'ml.golden', everyMs: 15 * 60_000, run: () => runGolden(sql, ml) },
+  ];
+}

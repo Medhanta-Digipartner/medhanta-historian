@@ -1,0 +1,207 @@
+import { useEffect, useMemo, useState } from 'react';
+import { get, post } from '../api.js';
+import { num, when } from '../fmt.js';
+import { Chart, type ChartSeries } from '../components/Chart.js';
+import { SignDialog } from '../components/Sign.js';
+import { can, type Me } from '../App.js';
+import { kindOf } from '../kind.js';
+
+interface Model { id: number; machineId: number; kind: string; version: number; params: Record<string, unknown>; from: string | null; to: string | null; createdAt: string;
+  createdBy: string | null; approvedBy: string | null; approvedAt: string | null; importance: { tags: { tag: string; tagId: number | null; score: number; reason: string;
+  parts: { alive: number; relation: number; model: number | null } }[]; model_auc: number | null; events: number } | null }
+interface Finding { id: number; machineId: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }
+const DAY = 86400_000;
+
+export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
+  const [machines, setMachines] = useState<{ id: number; code: string; name: string; type: string | null }[]>([]);
+  const [machine, setMachine] = useState<number | null>(Number(params.get('machine')) || null);
+  const [models, setModels] = useState<Model[]>([]);
+  const [findings, setFindings] = useState<Finding[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [sign, setSign] = useState<Model | null>(null);
+  const reload = () => machine && Promise.all([get<Model[]>(`/api/models?machineId=${machine}`).then(setModels), get<Finding[]>(`/api/findings?machineId=${machine}`).then(setFindings)]);
+  useEffect(() => { get<typeof machines>('/api/machines').then((m) => { setMachines(m); if (!machine && m[0]) setMachine(m[0].id); }); }, []);
+  useEffect(() => { void reload(); }, [machine]);
+  const run = async (label: string, f: () => Promise<unknown>) => {
+    setBusy(label); setErr(null);
+    try { await f(); await reload(); } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
+  };
+  const latest = (kind: string) => models.filter((m) => m.kind === kind).sort((a, b) => b.version - a.version)[0];
+  const imp = latest('importance');
+  const mspc = latest('mspc');
+  const pdms = Object.values(Object.fromEntries(models.filter((m) => m.kind === 'pdm').sort((a, b) => a.version - b.version).map((m) => [String(m.params.tagId), m])));
+  const goldens = Object.values(Object.fromEntries(models.filter((m) => m.kind === 'golden').sort((a, b) => a.version - b.version).map((m) => [String(m.params.product), m])));
+  const mtype = machines.find((m) => m.id === machine)?.type;
+  const approveBtn = (m: Model) => m.approvedBy ? <span className="chip chip-ok">approved by {m.approvedBy}, {when(m.approvedAt)}</span>
+    : <>{<span className="chip chip-warn">not approved: makes no findings yet</span>}{can(me, 'historian.model.approve') && <button className="primary" onClick={() => setSign(m)}>Approve (sign)</button>}</>;
+  return (
+    <>
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <h1 style={{ margin: 0 }}>ML insights</h1>
+        <div className="pill-row">{machines.map((m) => <button key={m.id} className={m.id === machine ? 'on' : ''} onClick={() => setMachine(m.id)}>{m.code}</button>)}</div>
+      </div>
+      <p className="muted small">Explainable methods only (PCA with T² and SPE, Isolation Forest as second opinion, trend fits, dynamic time warping), CPU only. Every finding is a suggestion
+        for a person; a model makes findings only after a signed approval. Validation on the simulated plant: ml/VALIDATION.md.</p>
+      {err && <p className="error">{err}</p>}
+      {findings.length > 0 && <div className="card"><h2>Open findings</h2>{findings.map((f) => <div key={f.id} className={`finding ${f.severity}`}>
+        <b>{f.title}</b><span className="small muted">{f.kind} · {when(f.start)} – {when(f.last)}</span>
+        {can(me, 'historian.alarm.ack') && <span><button onClick={() => { const r = prompt('Reason to close (what was checked or done)'); if (r) void run('close', () => post(`/api/findings/${f.id}/close`, { reason: r })); }}>Close</button></span>}
+      </div>)}</div>}
+
+      <div className="grid2">
+        <div className="card">
+          <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><h2>Tags that matter</h2>
+            {can(me, 'historian.model.train') && <button disabled={!!busy} onClick={() => run('imp', () => post('/api/ml/importance', { machineId: machine, days: 30 }))}>{busy === 'imp' ? 'Ranking ...' : 'Rank again (30 days)'}</button>}</div>
+          {!imp?.importance && <p className="muted">Not ranked yet.</p>}
+          {imp?.importance && <>
+            <p className="muted small">Ranked {when(imp.createdAt)} from {imp.importance.events} stops and alarms. Score = alive (the signal moves) + relation to stops/alarms (mutual information)
+              + tree-model importance{imp.importance.model_auc != null ? ` (model AUC ${imp.importance.model_auc.toFixed(2)})` : ''}.</p>
+            {imp.importance.tags.map((t, i) => <div key={t.tag} style={{ marginBottom: 8 }}>
+              <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><b>{i + 1}. {t.tag}</b><span className="muted small">{t.score.toFixed(2)}</span></div>
+              <div className="bar-h"><i style={{ width: `${Math.round(t.score * 100)}%` }} /></div>
+              <div className="small muted">{t.reason}</div></div>)}
+          </>}
+        </div>
+        <AnomalyCard machine={machine} model={mspc} me={me} busy={busy} run={run} approveBtn={approveBtn} />
+      </div>
+
+      <h2 style={{ margin: '24px 0 10px' }}>Wear and remaining life</h2>
+      <div className="grid2">
+        {pdms.map((m) => <PdmCard key={m.id} model={m} approveBtn={approveBtn} />)}
+        {can(me, 'historian.model.train') && machine && <WatchForm machine={machine} onDone={() => void reload()} />}
+      </div>
+
+      {kindOf(mtype ?? null, machines.find((m) => m.id === machine)?.code) === 'press' && <>
+        <h2 style={{ margin: '24px 0 10px' }}>Golden batch</h2>
+        <div className="grid2">
+          {goldens.map((m) => <div key={m.id} className="card"><h2>{String(m.params.product)} · v{m.version}</h2>
+            <p className="small">From {(m.params.best as number[]).length} best batches; tags {(m.params.names as string[]).join(', ')}.</p>
+            <div className="row" style={{ margin: 0 }}>{approveBtn(m)}<a className="button" href={`#/batches?machine=${machine}`}>Compare batches</a></div></div>)}
+          {can(me, 'historian.model.train') && machine && <GoldenForm machine={machine} onDone={() => void reload()} />}
+        </div>
+      </>}
+      {sign && <SignDialog action="model.approve" payload={{ modelId: sign.id }} title={`Approve ${sign.kind} model v${sign.version} for use (findings start after approval)`} onClose={() => setSign(null)} />}
+    </>
+  );
+}
+
+function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: number | null; model?: Model; me: Me; busy: string | null;
+  run: (l: string, f: () => Promise<unknown>) => Promise<void>; approveBtn: (m: Model) => JSX.Element }) {
+  const [days, setDays] = useState(7);
+  const [score, setScore] = useState<{ t: number[]; t2: (number | null)[]; spe: (number | null)[]; t2_limit: Record<string, number>; spe_limit: Record<string, number>;
+    episodes: { start: number; end: number }[]; names: string[] } | null>(null);
+  const [contrib, setContrib] = useState<{ t: number; t2: number[]; spe: number[] } | null>(null);
+  const [train, setTrain] = useState(false);
+  const [from, setFrom] = useState(() => new Date(Date.now() - 44 * DAY).toISOString().slice(0, 10));
+  const [to, setTo] = useState(() => new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10));
+  useEffect(() => {
+    setScore(null); setContrib(null);
+    if (!model) return;
+    get<typeof score>(`/api/ml/mspc/${model.id}/score?from=${new Date(Date.now() - days * DAY).toISOString()}&to=${new Date().toISOString()}`).then(setScore).catch(() => {});
+  }, [model?.id, days]);
+  const pick = (t: number) => model && get<{ contributions?: { t: number; t2: number[]; spe: number[] } }>(`/api/ml/mspc/${model.id}/score?from=${new Date(t * 1000 - 3600_000).toISOString()}&to=${new Date(t * 1000 + 600_000).toISOString()}&at=${t}`)
+    .then((r) => setContrib(r.contributions ?? null));
+  const series: ChartSeries[] = useMemo(() => {
+    if (!score) return [];
+    const lim2 = Math.max(...Object.values(score.t2_limit)), limq = Math.max(...Object.values(score.spe_limit));
+    return [{ label: 'T² / limit', t: score.t, v: score.t2.map((x) => (x == null ? null : x / lim2)), color: '#1f63b8' },
+      { label: 'SPE / limit', t: score.t, v: score.spe.map((x) => (x == null ? null : x / limq)), color: '#e8500f' }];
+  }, [score]);
+  const bars = contrib && score ? score.names.map((n, i) => ({ n, v: Math.abs(contrib.spe[i] ?? 0) + Math.abs(contrib.t2[i] ?? 0) })).sort((a, b) => b.v - a.v) : [];
+  const maxBar = Math.max(...bars.map((b) => b.v), 1e-9);
+  return (
+    <div className="card">
+      <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><h2>Anomaly detection</h2>
+        <div className="pill-row">{[1, 7, 30].map((d) => <button key={d} className={days === d ? 'on' : ''} onClick={() => setDays(d)}>{d}d</button>)}</div></div>
+      {!model && <p className="muted">No model yet. Train one on a normal period.</p>}
+      {model && <>
+        <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">v{model.version}, normal period {when(model.from)} – {when(model.to)}{model.params.byProduct ? ', one model per product' : ''}</span></div>
+        {series.length > 0 && <Chart series={series} height={240} lines={[{ value: 1, color: '#c0352b', label: 'limit (99 %)' }]}
+          ranges={score!.episodes.map((e) => ({ from: e.start, to: e.end, color: '#c0352b22' }))} onPick={pick} />}
+        <p className="muted small">T²: the combination of tags is unusual inside the normal pattern. SPE: the tags no longer move together as normal. Above 1 = beyond the 99 % limit;
+          shaded = alarm episodes (3 of 6 five-minute windows over a limit). Click a point to see which tags caused it.</p>
+        {contrib && <div><b className="small">Which tags caused it at {when(contrib.t * 1000)}</b>
+          {bars.map((b) => <div key={b.n} className="small"><span style={{ display: 'inline-block', width: 130 }}>{b.n}</span>
+            <span className="bar-h" style={{ display: 'inline-block', width: '55%', verticalAlign: 'middle' }}><i style={{ width: `${(b.v / maxBar) * 100}%` }} /></span></div>)}</div>}
+      </>}
+      {can(me, 'historian.model.train') && (train ? <div className="row">
+        <label>Normal from<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>to<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <button className="primary" disabled={!!busy} onClick={() => run('mspc', () => post('/api/ml/mspc/train', { machineId: machine, from, to }).then(() => setTrain(false)))}>{busy === 'mspc' ? 'Training ...' : 'Train'}</button>
+        <button onClick={() => setTrain(false)}>Cancel</button></div> : <div><button onClick={() => setTrain(true)}>Train a new model</button></div>)}
+    </div>
+  );
+}
+
+function PdmCard({ model, approveBtn }: { model: Model; approveBtn: (m: Model) => JSX.Element }) {
+  const [r, setR] = useState<{ status: string; rul_days: number | null; rul_range_days: (number | null)[] | null; threshold: number | null; note?: string; onset: number | null;
+    series?: { t: number[]; value: (number | null)[] }; curve?: { t: number[]; value: (number | null)[] }; baseline?: { median: number } | null } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { get<typeof r>(`/api/ml/pdm/${model.id}`).then(setR).catch((e) => setErr(e.message)); }, [model.id]);
+  const p = model.params as { tag: string; threshold: number | null; thresholdRel: number | null; stat: string };
+  const chip = { normal: 'chip-ok', watch: 'chip-info', warn: 'chip-warn', alarm: 'chip-bad', insufficient_data: '' }[r?.status ?? ''] ?? '';
+  const series: ChartSeries[] = r?.series ? [{ label: p.tag, t: r.series.t, v: r.series.value, color: '#e8500f' },
+    ...(r.curve ? [{ label: 'trend + forecast', t: r.curve.t, v: r.curve.value, color: '#6b46c1', dash: true }] : [])] : [];
+  return (
+    <div className="card">
+      <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
+      {err && <p className="error small">{err}</p>}
+      {r && <p style={{ margin: 0 }}>{r.rul_days != null ? <>Remaining life about <b>{num(r.rul_days)} days</b>{r.rul_range_days ? ` (10–90 %: ${num(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : num(r.rul_range_days[1])} days)` : ''}</>
+        : r.status === 'alarm' ? <b>At or past the failure threshold.</b> : r.note ?? (r.status === 'normal' ? 'No wear trend.' : '')}
+        {r.onset ? <span className="muted small"> · wear started about {when(r.onset * 1000)}</span> : null}</p>}
+      {series.length > 0 && <Chart series={series} height={200} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
+      <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">threshold {p.threshold != null ? num(p.threshold) : `+${(p.thresholdRel ?? 0) * 100}% over normal`}</span></div>
+    </div>
+  );
+}
+
+function WatchForm({ machine, onDone }: { machine: number; onDone: () => void }) {
+  const [tags, setTags] = useState<{ id: number; name: string; unit: string; dataType: string }[]>([]);
+  const [tagId, setTagId] = useState<number | ''>('');
+  const [thr, setThr] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { get<typeof tags>(`/api/tags?machineId=${machine}`).then((t) => setTags(t.filter((x) => x.dataType === 'number'))); }, [machine]);
+  const save = async () => {
+    try {
+      const rel = thr.trim().endsWith('%');
+      await post('/api/ml/pdm/watch', { tagId, threshold: rel ? null : Number(thr), thresholdRel: rel ? Number(thr.replace('%', '')) / 100 : null });
+      setThr(''); setTagId(''); onDone();
+    } catch (e) { setErr((e as Error).message); }
+  };
+  return (
+    <div className="card"><h2>Watch a tag for wear</h2>
+      <p className="muted small">Pick a signal that rises as a part wears (vibration, current, filter dP, ejection force) and its failure threshold from engineering (a value, or a % rise like 60%).
+        The trend and remaining life come from the data.</p>
+      <label>Tag<select value={tagId} onChange={(e) => setTagId(Number(e.target.value))}><option value="">Pick</option>{tags.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.unit})</option>)}</select></label>
+      <label>Failure threshold<input value={thr} onChange={(e) => setThr(e.target.value)} placeholder="e.g. 7.1 or 60%" /></label>
+      {err && <p className="error small">{err}</p>}
+      <div><button className="primary" disabled={!tagId || !thr} onClick={save}>Start watching</button></div>
+    </div>
+  );
+}
+
+function GoldenForm({ machine, onDone }: { machine: number; onDone: () => void }) {
+  const [batches, setBatches] = useState<{ id: number; batchNo: string; product: string; end: string | null; start: string }[]>([]);
+  const [product, setProduct] = useState('');
+  const [sel, setSel] = useState<number[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { get<typeof batches>(`/api/batches?machineId=${machine}&limit=300`).then((b) => { setBatches(b.filter((x) => x.end)); setProduct(b[0]?.product ?? ''); }); }, [machine]);
+  const products = [...new Set(batches.map((b) => b.product))];
+  const list = batches.filter((b) => b.product === product).slice(0, 60);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await post('/api/ml/golden/train', { machineId: machine, best: sel }); setSel([]); onDone(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card"><h2>Make a golden batch</h2>
+      <p className="muted small">Tick the best batches of one product (good yield, good test results). Their profiles are aligned and become the reference bands.</p>
+      <div className="pill-row">{products.map((p) => <button key={p} className={p === product ? 'on' : ''} onClick={() => { setProduct(p); setSel([]); }}>{p}</button>)}</div>
+      <div className="tagpick" style={{ maxHeight: 220 }}>{list.map((b) => <label key={b.id} className="check"><input type="checkbox" checked={sel.includes(b.id)}
+        onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id]))} />{b.batchNo} <span className="muted small">{when(b.start)}</span></label>)}</div>
+      {err && <p className="error small">{err}</p>}
+      <div><button className="primary" disabled={sel.length < 3 || busy} onClick={save}>{busy ? 'Building ...' : `Build from ${sel.length} batches`}</button></div>
+    </div>
+  );
+}

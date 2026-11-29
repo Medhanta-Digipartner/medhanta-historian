@@ -1,0 +1,15 @@
+.venv/
+data/
+.pgdata/
+__pycache__/
+node_modules/
+dist/
+*.sqlite*
+.secrets/
+ml/.pytest_cache/
+.pytest_cache/
+CLAUDE.md
+HANDOVER.md
+RESEARCH.md
+*.env
+*.key

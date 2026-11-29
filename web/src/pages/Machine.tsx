@@ -1,0 +1,92 @@
+import { useEffect, useState } from 'react';
+import { get } from '../api.js';
+import { ago, dur, num, when } from '../fmt.js';
+import { Spark } from '../components/Chart.js';
+import { Mimic, stateOf, type LiveTag } from '../components/Mimic.js';
+import type { Me } from '../App.js';
+import { machineState } from './Overview.js';
+
+interface Live {
+  machine: { id: number; code: string; name: string; type: string | null };
+  tags: LiveTag[];
+  batch: { id: number; batchNo: string; product: string; start: string } | null;
+  findings: { id: number; kind: string; severity: string; title: string; start: string; last: string }[];
+  alarms: { id: number; tag: string; level: string; direction: string; limit: number; start: string; worst: number; acked: boolean }[];
+  connections: { name: string; kind: string; state: string | null; lastValueAt: string | null; lastError: string | null }[];
+}
+
+export function MachinePage({ id }: { id: number; me: Me }) {
+  const [l, setL] = useState<Live | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [imp, setImp] = useState<{ tag: string; reason: string; score: number }[]>([]);
+  useEffect(() => {
+    const load = () => get<Live>(`/api/machines/${id}/live`).then((x) => { setL(x); setErr(null); }).catch((e) => setErr(e.message));
+    load();
+    const t = setInterval(load, 2000);
+    get<{ machineId: number; kind: string; importance: { tags: { tag: string; reason: string; score: number }[] } | null }[]>(`/api/models?machineId=${id}`)
+      .then((ms) => setImp(ms.find((m) => m.kind === 'importance')?.importance?.tags ?? [])).catch(() => {});
+    return () => clearInterval(t);
+  }, [id]);
+  if (err) return <p className="notice">{err}</p>;
+  if (!l) return <p className="muted">Loading ...</p>;
+  const st = machineState(l.machine.type, l.tags, l.machine.code);
+  const openTrend = (t: LiveTag) => { window.location.hash = `/trends?tags=${t.id}&range=6h`; };
+  const numeric = l.tags.filter((t) => t.text == null || t.value != null);
+  return (
+    <>
+      <div className="row" style={{ alignItems: 'baseline', justifyContent: 'space-between' }}>
+        <h1 style={{ margin: 0 }}>{l.machine.code} <span className="muted" style={{ fontWeight: 400, fontSize: '1.1rem' }}>{l.machine.name}</span></h1>
+        <div className="row" style={{ margin: 0 }}>
+          <a className="button" href={`#/trends?tags=${l.tags.filter((t) => t.kind === 'source' && !t.role).slice(0, 4).map((t) => t.id).join(',')}&range=24h`}>Trends</a>
+          <a className="button" href={`#/ml?machine=${id}`}>ML insights</a>
+          <a className="button" href={`#/reports?machine=${id}`}>Report</a>
+        </div>
+      </div>
+      <div className="split">
+        <div>
+          <Mimic type={l.machine.type} code={l.machine.code} tags={l.tags} title={l.machine.name} onPick={openTrend} batch={l.batch} />
+          <p className="muted small">Live, every 2 s. Click a value to open its trend. Green: inside limits · amber: past alert limit · red: past action limit · grey: bad or no new value.</p>
+        </div>
+        <div>
+          <div className="card">
+            <h2>Now</h2>
+            <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : 'chip-warn'}`}>{st}</span>
+              {l.batch && <span className="chip chip-info">Batch {l.batch.batchNo} · {l.batch.product} · {dur((Date.now() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
+            {l.connections.map((c) => <div key={c.name} className="small"><b>{c.name}</b> ({c.kind.toUpperCase()}): {c.state ?? 'not seen'} · last value {ago(c.lastValueAt)}
+              {c.lastError && c.state !== 'connected' ? <div className="error small">{c.lastError}</div> : null}</div>)}
+          </div>
+          <div className="card">
+            <h2>Active alarms</h2>
+            {!l.alarms.length && <p className="muted small">None.</p>}
+            {l.alarms.map((a) => <div key={a.id} className={`finding ${a.level === 'action' ? 'alarm' : 'warning'}`}>
+              <b>{a.tag}</b><span className="small">{a.level} {a.direction === 'hi' ? 'high' : 'low'}: worst {num(a.worst)} (limit {num(a.limit)}) since {when(a.start)}</span>
+              {!a.acked && <a className="small" href="#/alarms">Acknowledge</a>}</div>)}
+          </div>
+          <div className="card">
+            <h2>ML findings</h2>
+            {!l.findings.length && <p className="muted small">Nothing unusual found.</p>}
+            {l.findings.map((f) => <div key={f.id} className={`finding ${f.severity}`}><b className="small">{f.title}</b><span className="small muted">{f.kind} · {when(f.start)} – {when(f.last)}</span></div>)}
+          </div>
+          {imp.length > 0 && <div className="card">
+            <h2>Tags that matter here</h2>
+            {imp.slice(0, 6).map((t) => <div key={t.tag} className="small"><b>{t.tag}</b><div className="bar-h"><i style={{ width: `${Math.round(t.score * 100)}%` }} /></div><span className="muted">{t.reason}</span></div>)}
+          </div>}
+        </div>
+      </div>
+      <h2 style={{ margin: '22px 0 10px' }}>All tags</h2>
+      <div className="tiles2">
+        {numeric.map((t) => {
+          const s = stateOf(t);
+          return (
+            <div key={t.id} className={`ltile ${s}`} onClick={() => openTrend(t)} title={t.description}>
+              <span className="nm">{t.name.slice(t.name.indexOf('.') + 1)}{t.kind === 'calc' ? ' (calc)' : ''}</span>
+              <span className={`val v-${s}`}>{t.text != null && t.value == null ? t.text || '-' : num(t.value)} <span className="muted small">{t.unit}</span></span>
+              <Spark points={t.spark} color={s === 'action' ? '#c0352b' : s === 'alert' ? '#b7791f' : '#e8500f'} w={160} />
+              <span className="muted" style={{ fontSize: '.72rem' }}>{t.quality === 2 ? 'bad quality' : t.quality === 1 ? 'uncertain' : `last change ${dur(t.ageS)} ago`}</span>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,6 @@
+# ML worker: CPU only, no deep learning (pinned)
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+fastapi==0.165.0
+uvicorn==0.55.0
