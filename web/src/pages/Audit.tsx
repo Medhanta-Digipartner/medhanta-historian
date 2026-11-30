@@ -8,6 +8,7 @@ const LABEL: Record<string, string> = {
   due: 'Due', mode: 'Mode', signal: 'Signal', priority: 'Priority', rul_days: 'Remaining useful life', permissions: 'Rights',
   alertLo: 'Alert low', alertHi: 'Alert high', actionLo: 'Action low', actionHi: 'Action high', delayS: 'Delay (s)', signed: 'Signed',
   itemId: 'Master-data item', code: 'Code', name: 'Name', version: 'Version', kind: 'Kind', endpoint: 'Endpoint', tags: 'Tags',
+  machineId: 'Machine', machine_id: 'Machine', collectorId: 'Collector', collector_id: 'Collector',
   comment: 'Comment', bundled: 'Bundled', pass: 'Pass', opened: 'Opened', acknowledgedBySeed: 'Acknowledged by the demo set-up',
 };
 export const label = (k: string) => LABEL[k] ?? (k.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/^./, (c) => c.toUpperCase()));
@@ -33,22 +34,34 @@ export const short = (v: unknown, k?: string): string => {
   if (k === 'priority' || k === 'kind') return s.replace(/^./, (c) => c.toUpperCase());
   return s.length > 60 ? `${s.slice(0, 57)}...` : s;
 };
-function Change({ old, now, modeName }: { old: unknown; now: unknown; modeName?: string | null }) {
+// The object in words: its name from the server ("TP-01 Tablet press", a person's name, a tag name) under its kind; the
+// id only when the object no longer exists.
+const KIND: Record<string, string> = { failure_mode: 'Failure mode', maintenance: 'Maintenance', user: 'Person' };
+export const objectWords = (type: string, id: string | null, name?: string | null) =>
+  name ? { kind: KIND[type] ?? label(type), name } : { kind: '', name: `${type.replace(/_/g, ' ')}${id ? ` ${id}` : ''}` };
+function Obj({ type, id, name }: { type: string; id: string | null; name?: string | null }) {
+  const o = objectWords(type, id, name);
+  return <>{o.kind && <span className="muted small">{o.kind}<br /></span>}{o.name}</>;
+}
+/** Keys not shown: the master-data item id when the row also has the code (and name) it stands for. */
+export const shownKeys = (keys: string[], n: Record<string, unknown>) => keys.filter((k) => !(k === 'itemId' && typeof n.code === 'string'));
+function Change({ old, now, modeName, names }: { old: unknown; now: unknown; modeName?: string | null; names?: Record<string, string> }) {
   const o = (old && typeof old === 'object' ? old : {}) as Record<string, unknown>;
   const n = (now && typeof now === 'object' ? now : {}) as Record<string, unknown>;
-  const keys = old ? [...new Set([...Object.keys(o), ...Object.keys(n)])].filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k]))
-    : Object.keys(n);
+  const keys = shownKeys(old ? [...new Set([...Object.keys(o), ...Object.keys(n)])].filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k]))
+    : Object.keys(n), n);
   if (!keys.length) return <span className="muted">-</span>;
   // A failure mode by its name from master data ("Punch and die wear (tablet press)"), not its key.
-  const val = (k: string, v: unknown) => (k === 'mode' && modeName && v === n.mode ? modeName : short(v, k));
+  // A machine or collector id inside the change by its name (from the server), the id only when it no longer exists.
+  const val = (k: string, v: unknown) => (k === 'mode' && modeName && v === n.mode ? modeName : names?.[`${k}:${String(v)}`] ?? short(v, k));
   return <div className="diff">{keys.slice(0, 8).map((k) => <span key={k}><b>{label(k)}</b>: {old ? <>{val(k, o[k])} → {val(k, n[k])}</> : val(k, n[k])}</span>)}
     {keys.length > 8 && <span className="muted">and {keys.length - 8} more</span>}</div>;
 }
 
 export function Audit() {
   const [tab, setTab] = useState<'audit' | 'sig'>('audit');
-  const [rows, setRows] = useState<{ id: number; at: string; actor: string | null; action: string; objectType: string; objectId: string | null; old: unknown; new: unknown; reason: string | null; modeName?: string | null }[]>([]);
-  const [sigs, setSigs] = useState<{ id: number; signedAt: string; signer: string; meaning: string; objectType: string; objectId: string; reason: string; hash: string }[]>([]);
+  const [rows, setRows] = useState<{ id: number; at: string; actor: string | null; action: string; objectType: string; objectId: string | null; old: unknown; new: unknown; reason: string | null; modeName?: string | null; objectName?: string | null; names?: Record<string, string> }[]>([]);
+  const [sigs, setSigs] = useState<{ id: number; signedAt: string; signer: string; meaning: string; objectType: string; objectId: string; objectName?: string | null; reason: string; hash: string }[]>([]);
   useEffect(() => { get<typeof rows>('/api/audit?limit=500').then(setRows); get<typeof sigs>('/api/signatures').then(setSigs); }, []);
   return (
     <>
@@ -58,10 +71,10 @@ export function Audit() {
       <div className="subtabs"><button className={tab === 'audit' ? 'on' : ''} onClick={() => setTab('audit')}>Changes</button>
         <button className={tab === 'sig' ? 'on' : ''} onClick={() => setTab('sig')}>E-signatures</button></div>
       {tab === 'audit' ? <div className="table-wrap"><table className="register"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Object</th><th>Reason</th><th>Change</th></tr></thead><tbody>
-        {rows.map((r) => <tr key={r.id}><td className="nowrap">{when(r.at)}</td><td>{r.actor ?? '-'}</td><td>{actionWords(r.action)}</td><td>{r.objectType} {r.objectId}</td><td>{r.reason ?? '-'}</td>
-          <td><Change old={r.old} now={r.new} modeName={r.modeName} /></td></tr>)}</tbody></table></div>
+        {rows.map((r) => <tr key={r.id}><td className="nowrap">{when(r.at)}</td><td>{r.actor ?? '-'}</td><td>{actionWords(r.action)}</td><td><Obj type={r.objectType} id={r.objectId} name={r.objectName} /></td><td>{r.reason ?? '-'}</td>
+          <td><Change old={r.old} now={r.new} modeName={r.modeName} names={r.names} /></td></tr>)}</tbody></table></div>
         : <div className="table-wrap"><table className="register"><thead><tr><th>When</th><th>Signer</th><th>Meaning</th><th>Object</th><th>Reason</th><th>Content hash</th></tr></thead><tbody>
-          {sigs.map((s) => <tr key={s.id}><td className="nowrap">{when(s.signedAt)}</td><td>{s.signer}</td><td>{s.meaning}</td><td>{s.objectType} {s.objectId}</td><td>{s.reason}</td><td className="mono">{s.hash.slice(0, 16)}…</td></tr>)}</tbody></table></div>}
+          {sigs.map((s) => <tr key={s.id}><td className="nowrap">{when(s.signedAt)}</td><td>{s.signer}</td><td>{s.meaning}</td><td><Obj type={s.objectType} id={s.objectId} name={s.objectName} /></td><td>{s.reason}</td><td className="mono">{s.hash.slice(0, 16)}…</td></tr>)}</tbody></table></div>}
     </>
   );
 }

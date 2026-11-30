@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Sql, Tx } from '../db.js';
-import { audit } from '../audit.js';
+import { audit, auditNames, valueNames, type AuditRef } from '../audit.js';
 import { parseId, requirePermission } from '../auth.js';
 import { Refusal, machineNames, requireActiveMachine, type Master } from '../master.js';
 import { hashKey, newCollectorKey } from './edge.js';
@@ -334,7 +334,7 @@ export function setupRoutes(app: FastifyInstance, sql: Sql, master: Master) {
 
   app.get('/api/audit', { preHandler: requirePermission('historian.audit.read') }, async (req) => {
     const q = z.object({ objectType: z.string().max(40).optional(), objectId: z.string().max(40).optional(), limit: z.coerce.number().int().min(1).max(1000).default(200) }).parse(req.query);
-    return sql`select a.id::int, a.at, a.actor_name as "actor", a.action, a.object_type as "objectType", a.object_id as "objectId", a.old_value as "old",
+    const rows = await sql<(AuditRef & { action: string })[]>`select a.id::int, a.at, a.actor_name as "actor", a.action, a.object_type as "objectType", a.object_id as "objectId", a.old_value as "old",
       a.new_value as "new", a.reason,
       -- a maintenance row's failure mode by its name (the audit row keeps the key)
       case when a.object_type = 'maintenance' and a.new_value ? 'mode' then
@@ -342,8 +342,14 @@ export function setupRoutes(app: FastifyInstance, sql: Sql, master: Master) {
       from audit_log a
       where ${q.objectType ? sql`a.object_type = ${q.objectType}` : sql`true`} and ${q.objectId ? sql`a.object_id = ${q.objectId}` : sql`true`}
       order by a.id desc limit ${q.limit}`;
+    // Names for the object and for ids inside the change (display only; the rows keep their ids).
+    const names = await auditNames(sql, master, rows);
+    return rows.map((r) => ({ ...r, objectName: names.objects.get(`${r.objectType}:${r.objectId}`) ?? null, names: valueNames(names, r) }));
   });
-  app.get('/api/signatures', { preHandler: requirePermission('historian.audit.read') }, async () =>
-    sql`select id::int, signed_at as "signedAt", signer_name as "signer", meaning, object_type as "objectType", object_id as "objectId", reason,
-        content_hash as "hash" from signatures order by id desc limit 500`);
+  app.get('/api/signatures', { preHandler: requirePermission('historian.audit.read') }, async () => {
+    const rows = await sql<AuditRef[]>`select id::int, signed_at as "signedAt", signer_name as "signer", meaning, object_type as "objectType", object_id as "objectId", reason,
+        content_hash as "hash" from signatures order by id desc limit 500`;
+    const names = await auditNames(sql, master, rows);
+    return rows.map((r) => ({ ...r, objectName: names.objects.get(`${r.objectType}:${r.objectId}`) ?? null }));
+  });
 }

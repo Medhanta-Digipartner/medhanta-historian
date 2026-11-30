@@ -338,3 +338,36 @@ describe('predictive maintenance recommendations', () => {
     expect(days).toBeLessThan(5);                                           // 15 x 30 % = 4.5 days (or a planned stop before)
   });
 });
+
+// Round 3 (demo screen check): the audit trail names its objects (rows keep their ids; display only, old rows too).
+describe('the audit trail by name', () => {
+  it('shows a machine by code and name, a person by name, a connection by name, ids inside a change by name; the id only when gone', async () => {
+    type Row = { action: string; objectType: string; objectId: string | null; objectName: string | null; names: Record<string, string> };
+    const get = async () => (await call(t.app, eng, 'GET', '/api/audit?limit=1000')).json() as Row[];
+    await t.owner`insert into audit_log (actor_name, action, object_type, object_id) values ('test', 'tag.change', 'tag', '99999')`;
+    let rows = await get();
+    const added = rows.find((r) => r.action === 'machine.add' && r.objectId === String(machineId))!;
+    expect(added.objectName).toBe('PUMP-07 PUMP-07 name');
+    const [me] = await t.owner<{ id: number }[]>`select id::int from users where username = 'eng.one'`;
+    expect(rows.find((r) => r.action === 'login' && r.objectId === String(me!.id))?.objectName).toBe('ENG.ONE');
+    const conn = rows.find((r) => r.action === 'connection.add' && r.objectId === String(connId))!;
+    expect(conn.objectName).toBe('Pump MQTT');
+    expect(conn.names[`machineId:${machineId}`]).toBe('PUMP-07 PUMP-07 name');
+    expect(conn.names['collectorId:1']).toBe('edge-t');
+    expect(rows.find((r) => r.objectId === '99999')?.objectName).toBeNull();
+    // Gone from master data, or master data off: the machine keeps the code and name it was added with; the page still loads.
+    const [m] = await t.owner<{ item_id: string }[]>`select item_id::text from machines where id = ${machineId}`;
+    const item = t.master.all.get(m!.item_id)!;
+    t.master.all.delete(m!.item_id);
+    rows = await get();
+    expect(rows.find((r) => r.action === 'machine.add' && r.objectId === String(machineId))?.objectName).toBe('PUMP-07 PUMP-07 name');
+    t.master.all.set(item.itemId, item);
+    t.master.cut = true;
+    const r = await call(t.app, eng, 'GET', '/api/audit');
+    t.master.cut = false;
+    expect(r.statusCode).toBe(200);
+    // The stored rows are unchanged: still the ids.
+    const [raw] = await t.owner`select object_id, new_value->>'itemId' as item from audit_log where action = 'machine.add' and object_id = ${String(machineId)}`;
+    expect(raw).toMatchObject({ object_id: String(machineId), item: item.itemId });
+  });
+});

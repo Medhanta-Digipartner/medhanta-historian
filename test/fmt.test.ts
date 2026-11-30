@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { when, whenSec } from '../web/src/fmt.js';
-import { actionWords, label, short } from '../web/src/pages/Audit.js';
+import { actionWords, label, objectWords, short, shownKeys } from '../web/src/pages/Audit.js';
 
 // One date style in every Medhanta product (round 1, 30 Nov 2026): day, month, year, 24 h, plant time with "IST".
 describe('dates as people read them', () => {
@@ -26,5 +26,18 @@ describe('the audit trail in words', () => {
     expect(actionWords('maintenance.recommend')).toBe('Maintenance recommended');
     expect(actionWords('login')).toBe('Signed in');
     expect(actionWords('maintenance.plan')).toBe('Maintenance plan');
+  });
+});
+
+// Round 3: the object by its name under its kind; the raw master-data id is not shown next to its code and name.
+describe('the audit object by name', () => {
+  it('names the object; falls back to the type and id only when there is no name', () => {
+    expect(objectWords('machine', '3', 'TP-01 Tablet press')).toEqual({ kind: 'Machine', name: 'TP-01 Tablet press' });
+    expect(objectWords('user', '4', 'A Person')).toEqual({ kind: 'Person', name: 'A Person' });
+    expect(objectWords('failure_mode', 'bearing', 'Pump / motor bearing wear').kind).toBe('Failure mode');
+    expect(objectWords('machine', '3', null)).toEqual({ kind: '', name: 'machine 3' });
+    expect(shownKeys(['itemId', 'code', 'name', 'version'], { itemId: 'x', code: 'TP-01', name: 'Tablet press' })).toEqual(['code', 'name', 'version']);
+    expect(shownKeys(['itemId'], { itemId: 'x' })).toEqual(['itemId']);
+    expect(label('machineId')).toBe('Machine');
   });
 });
