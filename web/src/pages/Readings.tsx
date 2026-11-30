@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { limitState, num, when } from '../fmt.js';
+import { limitState, num, when, whenSec } from '../fmt.js';
 
 // Readings table (logsheet): rows = times (newest first), columns = tags. Interval raw = every stored value;
 // 1 min / 15 min / 1 h = the average over the interval (from the summaries; min-max on hover) or the spot reading at
@@ -93,7 +93,7 @@ export function Readings({ params }: { params: URLSearchParams }) {
           return <th key={t.id} title={l ? `limits v${l.version}${l.signed ? ', signed' : ', not signed'}: alert ${l.alertLo ?? ''}..${l.alertHi ?? ''}, action ${l.actionLo ?? ''}..${l.actionHi ?? ''}` : 'no limits'}>
             {short(t.name)}{t.kind === 'calc' ? '*' : ''}<div className="unit">{t.unit || ' '}</div></th>;
         })}</tr></thead><tbody>
-          {res.rows.map((r) => <tr key={r.t}><td className="nowrap"><b>{when(r.t)}</b>{interval === 'raw' && <span className="muted small">{`:${new Date(r.t).toISOString().slice(17, 19)}`}</span>}</td>
+          {res.rows.map((r) => <tr key={r.t}><td className="nowrap"><b>{interval === 'raw' ? whenSec(r.t) : when(r.t)}</b></td>
             {res.tags.map((t) => {
               const c = r.cells[t.id];
               if (!c || (c.v == null && c.q !== 2)) return <td key={t.id} className="num muted">-</td>;

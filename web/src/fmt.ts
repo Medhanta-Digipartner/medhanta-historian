@@ -1,7 +1,11 @@
 export const TZ = 'Asia/Kolkata';
-const dtf = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+// One date style in every Medhanta product: "30 Nov 2026, 22:30 IST" (day, month, year, 24 h, plant time).
+const dtf = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const tf = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-export const when = (d: string | number | Date | null | undefined) => (d == null ? '-' : dtf.format(new Date(d)));
+const dtfSec = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+/** With the seconds, for raw readings: "30 Nov 2026, 22:30:15 IST". */
+export const whenSec = (d: string | number | Date | null | undefined) => (d == null ? '-' : `${dtfSec.format(new Date(d)).replace(/\bSept\b/, 'Sep')} IST`);
+export const when = (d: string | number | Date | null | undefined) => (d == null ? '-' : `${dtf.format(new Date(d)).replace(/\bSept\b/, 'Sep')} IST`);
 export const time = (d: string | number | Date | null | undefined) => (d == null ? '-' : tf.format(new Date(d)));
 export function num(v: number | null | undefined, unit = '') {
   if (v == null || !Number.isFinite(v)) return '-';

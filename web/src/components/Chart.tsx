@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
-import { TZ } from '../fmt.js';
+import { TZ, when } from '../fmt.js';
 
 // The app's date style everywhere (29 Nov, 18:36), in the plant's time zone.
 const fDay = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
 const fTime = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false });
 const fSec = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-const stamp = (s: number) => `${fDay.format(s * 1000)}, ${fTime.format(s * 1000)}`;
+// The point under the pointer in the one date style ("30 Nov 2026, 22:30 IST"); the axis keeps its short ticks.
+const stamp = (s: number) => when(s * 1000);
 function timeTicks(splits: number[]) {
   const span = splits.length > 1 ? splits[splits.length - 1]! - splits[0]! : 0;
   let lastDay = '';
