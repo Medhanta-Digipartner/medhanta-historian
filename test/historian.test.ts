@@ -313,6 +313,10 @@ describe('predictive maintenance recommendations', () => {
     expect(await lastPartChange(t.sql, m!.id)).not.toBeNull();
     const acts = (await t.owner`select action from audit_log where object_type = 'maintenance' order by id`).map((r) => r.action);
     expect(acts).toEqual(['maintenance.recommend', 'maintenance.plan', 'maintenance.done']);
+    // Round 2: the audit trail names the failure mode (the row keeps its key); the daily report's heading has the suite date.
+    const aud = (await call(t.app, eng, 'GET', '/api/audit?objectType=maintenance')).json() as { action: string; modeName: string | null }[];
+    expect(aud.find((a) => a.action === 'maintenance.recommend')?.modeName).toBe('Pump / motor bearing wear');
+    expect((await call(t.app, qa, 'GET', '/api/reports/daily?day=2026-12-01')).json().title).toBe('Daily report 1 Dec 2026');
     const [v] = await t.owner`select status, part_changed, failure_mode from report.maintenance_recommendation_v1 where recommendation_id = ${id}`;
     expect(v).toMatchObject({ status: 'done', part_changed: true, failure_mode: 'Pump / motor bearing wear' });
   });

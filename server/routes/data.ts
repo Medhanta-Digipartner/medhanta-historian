@@ -4,6 +4,10 @@ import type { Sql } from '../db.js';
 import { parseId, requirePermission } from '../auth.js';
 import { machineNames, type Master } from '../master.js';
 
+// A plant day in the one suite style: "2026-12-01" -> "1 Dec 2026".
+const dayWords = (day: string) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(`${day}T00:00:00Z`)).replace(/\bSept\b/, 'Sep');
+
 // Trends, batch overlay and reports. A trend picks its source by zoom: raw for short ranges, 1-minute rollups up to
 // a week, 1-hour rollups beyond (each with min/max so a spike is never hidden by averaging).
 
@@ -220,7 +224,7 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     if (!q.success) return reply.code(400).send({ error: 'invalid' });
     const [w] = await sql<{ from: Date; to: Date }[]>`
       select (${q.data.day}::date::timestamp at time zone ${tz}) as "from", ((${q.data.day}::date + 1)::timestamp at time zone ${tz}) as "to"`;
-    return report(sql, master, w!.from, w!.to, q.data.machineId ?? null, { title: `Daily report ${q.data.day}`, tz });
+    return report(sql, master, w!.from, w!.to, q.data.machineId ?? null, { title: `Daily report ${dayWords(q.data.day)}`, tz });
   });
   app.get<{ Params: { id: string } }>('/api/reports/batch/:id', { preHandler: requirePermission() }, async (req, reply) => {
     const id = parseId(req.params.id);

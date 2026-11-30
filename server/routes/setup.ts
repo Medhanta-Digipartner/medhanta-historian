@@ -335,7 +335,11 @@ export function setupRoutes(app: FastifyInstance, sql: Sql, master: Master) {
   app.get('/api/audit', { preHandler: requirePermission('historian.audit.read') }, async (req) => {
     const q = z.object({ objectType: z.string().max(40).optional(), objectId: z.string().max(40).optional(), limit: z.coerce.number().int().min(1).max(1000).default(200) }).parse(req.query);
     return sql`select a.id::int, a.at, a.actor_name as "actor", a.action, a.object_type as "objectType", a.object_id as "objectId", a.old_value as "old",
-      a.new_value as "new", a.reason from audit_log a
+      a.new_value as "new", a.reason,
+      -- a maintenance row's failure mode by its name (the audit row keeps the key)
+      case when a.object_type = 'maintenance' and a.new_value ? 'mode' then
+        (select f.name from failure_modes f where f.key = a.new_value->>'mode' order by f.version desc limit 1) end as "modeName"
+      from audit_log a
       where ${q.objectType ? sql`a.object_type = ${q.objectType}` : sql`true`} and ${q.objectId ? sql`a.object_id = ${q.objectId}` : sql`true`}
       order by a.id desc limit ${q.limit}`;
   });
