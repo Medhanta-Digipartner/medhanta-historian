@@ -3,6 +3,7 @@ import { get, post } from './api.js';
 import { Overview } from './pages/Overview.js';
 import { MachinePage } from './pages/Machine.js';
 import { Trends } from './pages/Trends.js';
+import { Analytics } from './pages/Analytics.js';
 import { Alarms } from './pages/Alarms.js';
 import { Batches } from './pages/Batches.js';
 import { Reports } from './pages/Reports.js';
@@ -24,7 +25,7 @@ export function useHash() {
 export const go = (path: string) => { window.location.hash = path; };
 
 const TABS: [string, string, string?][] = [
-  ['/', 'Plant'], ['/trends', 'Trends'], ['/readings', 'Readings'], ['/alarms', 'Alarms'], ['/batches', 'Batches'], ['/ml', 'ML'], ['/maintenance', 'Maintenance'], ['/reports', 'Reports'],
+  ['/', 'Plant'], ['/trends', 'Trends'], ['/analytics', 'Analytics'], ['/readings', 'Readings'], ['/alarms', 'Alarms'], ['/batches', 'Batches'], ['/ml', 'ML'], ['/maintenance', 'Maintenance'], ['/reports', 'Reports'],
   ['/setup', 'Set-up'], ['/audit', 'Audit', 'historian.audit.read'],
 ];
 
@@ -49,6 +50,7 @@ export function App() {
   let page;
   if (path.startsWith('/machine/')) page = <MachinePage id={Number(path.split('/')[2])} me={me} />;
   else if (path === '/trends') page = <Trends params={params} />;
+  else if (path === '/analytics') page = <Analytics params={params} />;
   else if (path === '/readings') page = <Readings params={params} />;
   else if (path === '/maintenance') page = <Maintenance me={me} />;
   else if (path === '/alarms') page = <Alarms me={me} />;

@@ -276,27 +276,36 @@ export function setupRoutes(app: FastifyInstance, sql: Sql, master: Master) {
       machineId: z.number().int().positive().nullable().optional(), group: z.string().max(60).optional(), description: z.string().max(300).optional(),
       unit: z.string().max(40).optional(), scanMs: z.number().int().min(250).max(3600000).optional(), deadband: z.number().min(0).optional(),
       deadbandPct: z.boolean().optional(), rawDays: z.number().int().min(7).max(3650).optional(), role: z.enum(ROLES).optional(),
-      expression: z.string().min(1).max(500).optional(), active: z.boolean().optional(), reason: z.string().trim().min(3).max(300),
+      expression: z.string().min(1).max(500).optional(), active: z.boolean().optional(),
+      assetNodeId: z.number().int().positive().nullable().optional(), cpp: z.boolean().optional(), specTestKey: z.string().max(80).nullable().optional(),
+      reason: z.string().trim().min(3).max(300),
     }).safeParse(req.body);
     if (!id || !b.success) return reply.code(400).send({ error: 'invalid', problems: ['Give a reason for the change (3+ characters).'] });
     const d = b.data;
     return sql.begin(async (tx) => {
       const [old] = await tx<Record<string, unknown>[]>`select name, machine_id::int, tag_group, description, unit, scan_ms, deadband, deadband_pct,
-        raw_days, role, expression, kind, active from tags where id = ${id} for update`;
+        raw_days, role, expression, kind, active, asset_node_id::int, cpp, spec_test_key from tags where id = ${id} for update`;
       if (!old) return reply.code(404).send({ error: 'not_found' });
       if (d.machineId !== undefined) await requireActiveMachine(tx, master, d.machineId);
+      if (d.assetNodeId != null) { const [n] = await tx`select id from asset_nodes where id = ${d.assetNodeId}`; if (!n) throw new Refusal('Unknown asset node.'); }
       if (d.expression !== undefined) {
         if (old.kind !== 'calc') throw new Refusal('Only a calculated tag has an expression.');
+        // A GMP-bearing derived tag (a CPP, or one with signed limits) changes its formula only with an e-signature.
+        const [g] = await tx<{ gmp: boolean }[]>`select (cpp or exists (select from current_limits l where l.tag_id = ${id})) as gmp from tags where id = ${id}`;
+        if (g?.gmp) throw new Refusal('This derived tag is GMP-bearing: change its formula with a signature (derived.formula).');
         await checkExpression(tx, d.expression, old.name as string);
       }
       const next = {
         machine_id: d.machineId === undefined ? old.machine_id : d.machineId, tag_group: d.group ?? old.tag_group, description: d.description ?? old.description,
         unit: d.unit ?? old.unit, scan_ms: d.scanMs ?? old.scan_ms, deadband: d.deadband ?? old.deadband, deadband_pct: d.deadbandPct ?? old.deadband_pct,
         raw_days: d.rawDays ?? old.raw_days, role: d.role ?? old.role, expression: d.expression ?? old.expression, active: d.active ?? old.active,
+        asset_node_id: d.assetNodeId === undefined ? old.asset_node_id : d.assetNodeId, cpp: d.cpp ?? old.cpp,
+        spec_test_key: d.specTestKey === undefined ? old.spec_test_key : d.specTestKey,
       };
       await tx`update tags set machine_id = ${next.machine_id as number | null}, tag_group = ${next.tag_group as string}, description = ${next.description as string},
         unit = ${next.unit as string}, scan_ms = ${next.scan_ms as number}, deadband = ${next.deadband as number}, deadband_pct = ${next.deadband_pct as boolean},
         raw_days = ${next.raw_days as number}, role = ${next.role as string}, expression = ${next.expression as string | null}, active = ${next.active as boolean},
+        asset_node_id = ${next.asset_node_id as number | null}, cpp = ${next.cpp as boolean}, spec_test_key = ${next.spec_test_key as string | null},
         version = version + 1 where id = ${id}`;
       await audit(tx, { actor: actor(req), action: 'tag.change', objectType: 'tag', objectId: id, old, new: next, reason: d.reason });
       return { ok: true };

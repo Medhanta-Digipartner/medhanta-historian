@@ -17,7 +17,7 @@ interface BrowseItem { ref: string; name: string; path: string; unit: string; da
 const ROLES = ['', 'run', 'speed', 'good_count', 'reject_count', 'batch_id', 'product', 'state'];
 
 export function Setup({ me }: { me: Me }) {
-  const [tab, setTab] = useState<'conn' | 'tags' | 'calc'>('conn');
+  const [tab, setTab] = useState<'conn' | 'tags' | 'calc' | 'assets'>('conn');
   return (
     <>
       <h1>Set-up</h1>
@@ -25,11 +25,66 @@ export function Setup({ me }: { me: Me }) {
         <button className={tab === 'conn' ? 'on' : ''} onClick={() => setTab('conn')}>Machines and connections</button>
         <button className={tab === 'tags' ? 'on' : ''} onClick={() => setTab('tags')}>Tags and limits</button>
         <button className={tab === 'calc' ? 'on' : ''} onClick={() => setTab('calc')}>Calculated tags</button>
+        <button className={tab === 'assets' ? 'on' : ''} onClick={() => setTab('assets')}>Asset tree</button>
       </div>
       {tab === 'conn' && <Connections me={me} />}
       {tab === 'tags' && <Tags me={me} />}
       {tab === 'calc' && <CalcTags me={me} />}
+      {tab === 'assets' && <Assets me={me} />}
     </>
+  );
+}
+
+interface AssetNode { id: number; parentId: number | null; kind: string; machineId: number | null; label: string; sort: number; tags: number; machine: { code: string; name: string } | null }
+const KINDS = ['site', 'area', 'line', 'machine', 'component'] as const;
+
+function Assets({ me }: { me: Me }) {
+  const [nodes, setNodes] = useState<AssetNode[]>([]);
+  const [machines, setMachines] = useState<Machine[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [form, setForm] = useState<{ kind: string; parentId: string; label: string; machineId: string }>({ kind: 'site', parentId: '', label: '', machineId: '' });
+  const edit = can(me, 'historian.tag.edit');
+  const load = () => get<AssetNode[]>('/api/assets').then(setNodes);
+  useEffect(() => { load(); get<Machine[]>('/api/machines').then(setMachines); }, []);
+  const add = async () => {
+    try {
+      await post('/api/assets', { kind: form.kind, parentId: form.parentId ? Number(form.parentId) : null,
+        label: form.label || undefined, machineId: form.kind === 'machine' && form.machineId ? Number(form.machineId) : null });
+      setForm({ ...form, label: '', machineId: '' }); setErr(null); load();
+    } catch (e) { setErr((e as Error).message); }
+  };
+  // Render the tree by walking from roots, indenting by depth.
+  const byParent = new Map<number | null, AssetNode[]>();
+  for (const n of nodes) { const k = n.parentId; if (!byParent.has(k)) byParent.set(k, []); byParent.get(k)!.push(n); }
+  const rows: { n: AssetNode; depth: number }[] = [];
+  const walk = (parent: number | null, depth: number) => { for (const n of byParent.get(parent) ?? []) { rows.push({ n, depth }); walk(n.id, depth + 1); } };
+  walk(null, 0);
+  return (
+    <div className="split">
+      <div className="card">
+        <h2>Asset tree</h2>
+        <p className="muted small">Site → area → line → machine → component. Machines are pulled from master data; areas and lines group them for the plant view and the "by area" alarm analytics.</p>
+        {!rows.length && <p className="muted">No nodes yet. Add a site, then areas, lines and machines.</p>}
+        <table className="register"><tbody>
+          {rows.map(({ n, depth }) => <tr key={n.id}>
+            <td style={{ paddingLeft: depth * 18 }}><span className="muted small">{n.kind}</span> {n.machine ? `${n.machine.code} ${n.machine.name}` : n.label}</td>
+            <td className="muted small">{n.tags ? `${n.tags} tags` : ''}</td>
+          </tr>)}
+        </tbody></table>
+      </div>
+      {edit && <div className="card">
+        <h2>Add node</h2>
+        {err && <p className="error">{err}</p>}
+        <label>Kind<select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>{KINDS.map((k) => <option key={k}>{k}</option>)}</select></label>
+        <label>Parent<select value={form.parentId} onChange={(e) => setForm({ ...form, parentId: e.target.value })}>
+          <option value="">(top level)</option>{nodes.map((n) => <option key={n.id} value={n.id}>{'— '.repeat(0)}{n.kind}: {n.machine ? n.machine.code : n.label}</option>)}</select></label>
+        {form.kind === 'machine'
+          ? <label>Machine<select value={form.machineId} onChange={(e) => setForm({ ...form, machineId: e.target.value })}>
+              <option value="">Pick…</option>{machines.map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}</select></label>
+          : <label>Label<input value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder="e.g. Compression" /></label>}
+        <button className="primary" onClick={add} disabled={form.kind !== 'machine' && !form.label}>Add</button>
+      </div>}
+    </div>
   );
 }
 

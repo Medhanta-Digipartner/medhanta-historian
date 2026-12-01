@@ -12,7 +12,7 @@ import math
 import numpy as np
 from fastapi import Body, FastAPI, HTTPException
 
-from . import golden, importance, mspc, pdm
+from . import golden, importance, mspc, pdm, spc
 from .features import causal_baseline, matrix, resample, running_windows
 
 app = FastAPI(title="Historian ML worker", version="1.0")
@@ -258,6 +258,34 @@ def pdm_ep(b: dict = Body(...)):
         keep = np.abs(np.asarray(r["curve"]["value"], float)) <= cap
         r["curve"] = {"t": np.asarray(r["curve"]["t"])[keep], "value": np.asarray(r["curve"]["value"])[keep]}
     return _clean(r)
+
+
+@app.post("/spc/cusum")
+def spc_cusum(b: dict = Body(...)):
+    """Two-sided tabular CUSUM over a dense series (A3). Input: {t?: [...], v: [values]} with optional target/k/h;
+    defaults target = mean, k = 0.5*sigma, h = 5*sigma from the finite values. Information only; signs nothing."""
+    try:
+        v = _arr(b["v"]) if b.get("v") is not None else _arr(b["values"])
+    except (KeyError, TypeError) as e:
+        raise HTTPException(422, f"need v (values): {e}")
+    if len(v) == 0:
+        raise HTTPException(422, "no data")
+    fin = v[np.isfinite(v)]
+    if len(fin) == 0:
+        raise HTTPException(422, "no finite values")
+    sigma = float(np.std(fin, ddof=1)) if len(fin) > 1 else 0.0
+    target = float(b["target"]) if b.get("target") is not None else float(np.mean(fin))
+    k = float(b["k"]) if b.get("k") is not None else 0.5 * sigma
+    h = float(b["h"]) if b.get("h") is not None else 5.0 * sigma
+    r = spc.cusum(v, target, k, h)
+    out = {**r, "sigma": sigma}
+    if b.get("t") is not None:
+        t = _arr(b["t"])
+        if len(t) == len(v):
+            out["t"] = t
+            if r["first_ooc"] is not None:
+                out["first_ooc_t"] = float(t[r["first_ooc"]])
+    return _clean(out)
 
 
 @app.post("/golden/fit")
