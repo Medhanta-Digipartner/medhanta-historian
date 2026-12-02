@@ -77,7 +77,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   edgeRoutes(app, sql);
   setupRoutes(app, sql, master);
   dataRoutes(app, sql, master, o.displayTz ?? 'Asia/Kolkata');
-  queryRoutes(app, sql);
+  queryRoutes(app, sql, o.displayTz ?? 'Asia/Kolkata');
   analyticsRoutes(app, sql);
   assetRoutes(app, sql, master);
   alarmRoutes(app, sql, master);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capability, cusum, imr, movingRanges, nelson, westernElectric, xbarR } from '../shared/spc.js';
+import { capability, cusum, imr, movingRanges, nelson, ruleBreakSummary, westernElectric, xbarR } from '../shared/spc.js';
 
 const near = (a: number | null, b: number, eps = 1e-6) => { expect(a).not.toBeNull(); expect(Math.abs(a! - b)).toBeLessThan(eps); };
 
@@ -111,5 +111,14 @@ describe('two-sided tabular CUSUM (matches ml/spc.py on the shared vector)', () 
     expect(r.cMinus).toEqual([0, 0, 0.5, 2.0, 4.5]);
     expect(r.firstOoc).toBe(4);
     expect(r.signal[4]).toBe(-1);
+  });
+});
+
+// Round 9 screen check: the same rule breaking 9 times is one line with a count, not the text 9 times.
+describe('rule breaks grouped per rule', () => {
+  it('writes "rule 1 (...) × 9; rule 2 (...)"', () => {
+    const b = (rule: number) => ({ rule, text: `text ${rule}`, points: [1] });
+    expect(ruleBreakSummary([...Array(9)].map(() => b(1)).concat([b(2)]).reverse())).toBe('rule 1 (text 1) × 9; rule 2 (text 2)');
+    expect(ruleBreakSummary([])).toBe('');
   });
 });

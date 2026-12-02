@@ -119,7 +119,11 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     const alarms = await sql`select a.id::int, t.name as tag, a.level, a.direction, a.limit_value as "limit", a.start_ts as "start", a.worst,
         exists (select from alarm_acks k where k.alarm_id = a.id) as acked
       from alarms a join tags t on t.id = a.tag_id where t.machine_id = ${id} and a.end_ts is null order by a.start_ts desc`;
-    const conn = await sql`select c.name, c.kind, s.state, s.last_value_at as "lastValueAt", s.last_error as "lastError"
+    // "Last value" = the newest good value stored for the connection's tags (what the live table shows), or the
+    // collector's own report if that is newer. The collector report alone can be empty (e.g. after a restart).
+    const conn = await sql`select c.name, c.kind, s.state, s.last_error as "lastError",
+        greatest(s.last_value_at, (select max(x.ts) from samples x where x.quality = 0 and x.ts > now() - interval '1 day'
+          and x.tag_id in (select t.id from tags t where t.connection_id = c.id))) as "lastValueAt"
       from connections c left join connection_status s on s.connection_id = c.id where c.machine_id = ${id}`;
     return { machine, tags, batch: batch ?? null, findings, alarms, connections: conn, now: new Date() };
   });

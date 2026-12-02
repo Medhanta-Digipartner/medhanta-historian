@@ -335,7 +335,7 @@ describe('predictive maintenance recommendations', () => {
     const [r2] = await t.owner`select evidence from maintenance_recs where id = ${id}`;
     expect(r2!.evidence).toMatchObject({ value: 174.4, corrected: true, progress_pct: 9 });  // 9 % until the estimate starts at 10 %
     const days = (new Date(`${r!.due}T12:00:00Z`).getTime() - Date.now()) / 86400_000;
-    expect(days).toBeLessThan(5);                                           // 15 x 30 % = 4.5 days (or a planned stop before)
+    expect(days).toBeLessThan(5.25);    // 15 x 30 % = 4.5 days (or a planned stop before); the due DAY is in IST, so its noon UTC is up to 17.5 h later
   });
 });
 

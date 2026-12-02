@@ -32,6 +32,13 @@ export function priorityOf(status: string, rul: number | null | undefined): 'low
   return 'low';
 }
 
+/** Days left for the plan: 0 (due now, overdue) once the value is at or past the failure threshold (100 % of the way),
+ *  whatever the trend fit says; else the analysis' estimate. */
+export function remainingDays(rulDays: number | null | undefined, progressPct: number | null): number | null {
+  if (progressPct != null && progressPct >= 100) return 0;
+  return rulDays ?? null;
+}
+
 /** Do it by: remaining life minus a safety margin of 30 % (at least 2 days); without an estimate, within 14 days. */
 export function dueOf(rul: number | null | undefined, now = Date.now()): Date {
   const days = rul == null ? 14 : Math.max(0, Math.min(rul * 0.7, rul - 2));
@@ -80,16 +87,6 @@ export async function recommend(sql: Sql, w: Watch, r: PdmResult): Promise<numbe
   const [fm] = await sql<{ key: string; version: number; repair_hours: number }[]>`
     select key, version, repair_hours from current_failure_modes where key = ${mode} and active`;
   const f = fm ?? (await sql<{ key: string; version: number; repair_hours: number }[]>`select key, version, repair_hours from current_failure_modes where key = 'generic'`)[0]!;
-  const rul = r.rul_days ?? null;
-  // Early in the wear only the time at the current rate is known, and wear usually speeds up: on the validation runs
-  // the real time left was 20-60 % of it for bearings and punches (about 100 % for a filter). So plan at 30 % of it,
-  // medium priority (high if that is within 2 days) until a remaining-life estimate takes over.
-  const early = rul == null && r.rate_days != null ? r.rate_days * 0.3 : null;
-  const priority = early != null ? (early <= 2 ? 'high' : 'medium') : priorityOf(r.status, rul);
-  let due = early != null ? new Date(Date.now() + early * 86400_000) : dueOf(rul);
-  const stop = await nextPlannedStop(sql, w.machine_id);
-  const atStop = stop && stop < due ? stop : null;
-  if (atStop) due = atStop;
   // the value the analysis uses (load-corrected when the watch has covariates: a heavier product needs more force)
   const ys = (r.series?.value ?? []).filter((x): x is number => x != null);
   const now = r.current ?? (ys.length ? ys[ys.length - 1]! : null);
@@ -99,6 +96,16 @@ export async function recommend(sql: Sql, w: Watch, r: PdmResult): Promise<numbe
   const raw = r.progress != null ? Math.floor(100 * r.progress + 1e-9)
     : now != null && base != null && thr != null && thr !== base ? Math.floor((100 * (now - base)) / (thr - base)) : null;
   const progress = raw != null && raw >= 0 ? raw : null;        // below normal: no "% of the way"
+  const rul = remainingDays(r.rul_days, progress);
+  // Early in the wear only the time at the current rate is known, and wear usually speeds up: on the validation runs
+  // the real time left was 20-60 % of it for bearings and punches (about 100 % for a filter). So plan at 30 % of it,
+  // medium priority (high if that is within 2 days) until a remaining-life estimate takes over.
+  const early = rul == null && r.rate_days != null ? r.rate_days * 0.3 : null;
+  const priority = early != null ? (early <= 2 ? 'high' : 'medium') : priorityOf(r.status, rul);
+  let due = early != null ? new Date(Date.now() + early * 86400_000) : dueOf(rul);
+  const stop = await nextPlannedStop(sql, w.machine_id);
+  const atStop = stop && stop < due ? stop : null;
+  if (atStop) due = atStop;
   const evidence = {
     signal: String(w.params.tag ?? ''), status: r.status, value: now, corrected: !!r.series_corrected, baseline: base, threshold: thr, progress_pct: progress,
     onset: r.onset ?? null, rul_days: rul, rul_range_days: r.rul_range_days ?? null, rate_days: rul == null ? r.rate_days ?? null : null, reset_at: r.reset_at ?? null, note: r.note ?? null,

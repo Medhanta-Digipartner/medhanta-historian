@@ -101,6 +101,14 @@ export const NELSON_RULE_TEXT: Readonly<Record<number, string>> = {
 export interface RuleBreak { rule: number; text: string; points: number[] }
 
 /** The eight Nelson rules (ported from LIMS lab-trend.ts). Overlapping windows of one rule are joined; points 1-based. */
+/** One line per broken rule with how often it broke, in rule order: "rule 1 (one point beyond 3 sigma) × 9". */
+export function ruleBreakSummary(breaks: RuleBreak[]): string {
+  const n = new Map<number, { text: string; count: number }>();
+  for (const b of breaks) { const e = n.get(b.rule); if (e) e.count++; else n.set(b.rule, { text: b.text, count: 1 }); }
+  return [...n.entries()].sort((a, b) => a[0] - b[0])
+    .map(([rule, e]) => `rule ${rule} (${e.text})${e.count > 1 ? ` × ${e.count}` : ''}`).join('; ');
+}
+
 export function nelson(xs: number[], centre: number, sigma: number): RuleBreak[] {
   const n = xs.length;
   const z = xs.map((v) => (v - centre) / sigma);

@@ -11,7 +11,7 @@ let eng: string, qa: string;
 let machineId: number, connId: number;
 let tagA: number, tagB: number, tagC: number;
 const minute = 60_000;
-const base = Math.floor((Date.now() - 40 * minute) / minute) * minute;   // a minute boundary ~40 min ago
+const base = Math.floor((Date.now() - 40 * minute) / (10 * minute)) * 10 * minute;   // a 10-minute boundary 40-50 min ago (query rows start on round boundaries)
 const seed = (id: number, vals: number[], step = minute) =>
   ingest(t.sql, null, vals.map((v, i) => [id, base + i * step, v, null, 0, null] as [number, number, number | null, string | null, 0 | 1 | 2, number | null]));
 
@@ -67,7 +67,8 @@ describe('A2 arbitrary-interval queries', () => {
   it('exports CSV', async () => {
     const r = await q({ tags: tagA, from, to, step: 600, agg: 'avg', format: 'csv' });
     expect(r.headers['content-type']).toMatch(/text\/csv/);
-    expect(r.body.split('\n')[0]).toMatch(/time_iso.*Force \(avg\)/);
+    expect(r.body.split('\n')[0]).toMatch(/time_plant.*Force \(avg\)/);
+    expect(r.body.split('\n')[1]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d0:00\+05:30,\d+,11\.20$/);   // IST with offset, display precision
   });
 });
 

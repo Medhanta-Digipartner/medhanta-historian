@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
 import { num, short, when, dur } from '../fmt.js';
+import { ruleBreakSummary } from '../../../shared/spc.js';
 import { Chart, COLORS, type ChartLine, type ChartSeries } from '../components/Chart.js';
 
 // Upgrade phase 1 read-only views: SPC charts (A3), alarm-management analytics (A5) and arbitrary-interval
@@ -110,7 +111,7 @@ function SpcStats({ data }: { data: SpcResp }) {
     </tbody></table>
     {data.capabilityNote && <p className="muted small">{data.capabilityNote}</p>}
     {data.note && <p className="muted small">{data.note}</p>}
-    {!!data.nelson?.length && <p className="small"><b>Rule breaks:</b> {data.nelson.map((b) => `rule ${b.rule} (${b.text})`).join('; ')}</p>}
+    {!!data.nelson?.length && <p className="small"><b>Rule breaks:</b> {ruleBreakSummary(data.nelson)}</p>}
   </>;
 }
 
@@ -203,7 +204,7 @@ function Resample() {
       </div>
       <div className="card">
         <h2>Resample / export</h2>
-        <p className="muted small">Any step with an aggregate (min/max/avg/first/last/count), or PI-style interpolated/held values from the good raw samples. Interpolated cells are marked "?".</p>
+        <p className="muted small">Any step with an aggregate (min/max/avg/first/last/count), or PI-style interpolated/held values from the good raw samples. Rows start on round interval boundaries in plant time (15 min → :00, :15, :30, :45). An interpolated cell is marked "?" when it is uncertain: across a data gap, or before the first / after the last stored value.</p>
         <label>Step (seconds)<input type="number" min={1} value={step} onChange={(e) => setStep(Number(e.target.value))} /></label>
         <label>Aggregate<select value={agg} onChange={(e) => setAgg(e.target.value)}>{['avg', 'min', 'max', 'first', 'last', 'count', 'interpolated'].map((a) => <option key={a}>{a}</option>)}</select></label>
         <label>Source<select value={source} onChange={(e) => setSource(e.target.value)}>{['auto', 'raw', '1m', '1h'].map((a) => <option key={a}>{a}</option>)}</select></label>

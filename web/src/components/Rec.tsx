@@ -22,7 +22,8 @@ export function why(e: Rec['evidence']) {
   if (e.threshold != null) parts.push(`failure threshold ${num(e.threshold)}`);
   if (e.progress_pct != null) parts.push(`${e.progress_pct} % of the way`);
   if (e.onset) parts.push(`wear started ${when(e.onset * 1000)}`);
-  if (e.rul_days != null) parts.push(`about ${days(e.rul_days)} left${e.rul_range_days ? ` (likely ${days(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : days(e.rul_range_days[1])})` : ''}`);
+  if (e.rul_days === 0 || (e.progress_pct != null && e.progress_pct >= 100)) parts.push('past the failure threshold: due now (overdue)');
+  else if (e.rul_days != null) parts.push(`about ${days(e.rul_days)} left${e.rul_range_days ? ` (likely ${days(e.rul_range_days[0])}–${e.rul_range_days[1] == null ? 'more' : days(e.rul_range_days[1])})` : ''}`);
   else if (e.rate_days != null) parts.push(`at the current rate about ${days(e.rate_days)} to the threshold (sooner if the wear speeds up)`);
   else if (e.note) parts.push(e.note);
   return parts.join(' · ');
