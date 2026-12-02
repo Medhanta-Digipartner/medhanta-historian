@@ -4,7 +4,7 @@ FROM python:3.12-slim
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY __init__.py app.py features.py golden.py importance.py mspc.py pdm.py ./ml/
+COPY __init__.py app.py features.py golden.py importance.py mspc.py pdm.py spc.py ./ml/
 USER nobody
 EXPOSE 8000
 CMD ["uvicorn", "ml.app:app", "--host", "0.0.0.0", "--port", "8000"]
