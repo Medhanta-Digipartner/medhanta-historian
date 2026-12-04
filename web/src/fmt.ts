@@ -17,6 +17,14 @@ export function num(v: number | null | undefined, unit = '') {
   const s = fmtNum(v, a >= 1000 ? 0 : a >= 100 ? 1 : a >= 1 ? 2 : 3);
   return unit ? `${s} ${unitText(unit)}` : s;
 }
+/** A validated range in words: "10.00 – 20.00 kN", "≤ 600.0 N" (no lower limit), "≥ 5.00 kN" (no upper), "none". */
+export function rangeText(lo: number | null | undefined, hi: number | null | undefined, unit = '') {
+  const u = unit ? ` ${unitText(unit)}` : '';
+  if (lo != null && hi != null) return `${num(lo)} – ${num(hi)}${u}`;
+  if (hi != null) return `≤ ${num(hi)}${u}`;
+  if (lo != null) return `≥ ${num(lo)}${u}`;
+  return 'none';
+}
 /** A count (whole number, Indian grouping). */
 export const count = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? '-' : fmtNum(Math.round(v), 0));
 /** Units as people write them: degC -> °C, m3/h -> m³/h, /m3 -> /m³ (machines send plain ASCII). */

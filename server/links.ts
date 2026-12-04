@@ -9,9 +9,10 @@ import { isCut } from './master.js';
 //              reading_v1 (validated in-process limits of the master batch record)
 //   ops:       running_batch_v1 (the running step and expected finish of a batch)
 //   lims:      coa_v1 (release decision of a batch), result_v1 (spec limits of a test)
+//   logbook:   work_order_v1 (LEAD work orders planned from a maintenance recommendation, by source_ref)
 
 export interface Source { sql: Sql; schema: string }
-export interface Links { truebatch?: Source; ops?: Source; lims?: Source }
+export interface Links { truebatch?: Source; ops?: Source; lims?: Source; logbook?: Source }
 
 export const linkNames = (l: Links) => (Object.keys(l) as (keyof Links)[]).filter((k) => l[k]);
 
@@ -154,4 +155,14 @@ export function tbValues(l: Links, batchNos: string[], field?: string) {
       (x->>'low_limit')::numeric::float8 as lo, (x->>'high_limit')::numeric::float8 as hi, x->>'limit_of' as limit_of
     from (select to_jsonb(r) as x from ${v} r where r.batch_number = any($1::text[])) q
     where x->>'value' is not null and ($2::text is null or coalesce(x->>'field', x->>'parameter') = $2::text) limit 50000`, [batchNos, field ?? null]) : []));
+}
+
+// ------------------------------------------------------------------------------------------------- R10-6 LEAD work orders
+export interface LeadWorkOrder { source_ref: string; number: string; status: string | null; target_date: string | null; assigned_to_name: string | null }
+/** LEAD (Logbook): the work orders planned from these sources ('historian:rec:<id>'). Null when the link is off. */
+export function leadWorkOrders(l: Links, refs: string[]) {
+  return readView(l.logbook, 'work_order_v1', async (tx, v) => (refs.length ? tx.unsafe<LeadWorkOrder[]>(`
+    select x->>'source_ref' as source_ref, x->>'number' as number, x->>'status' as status, left(x->>'target_date', 10) as target_date,
+      x->>'assigned_to_name' as assigned_to_name
+    from (select to_jsonb(w) as x from ${v} w where w.source_ref = any($1::text[])) r`, [refs]) : []));
 }

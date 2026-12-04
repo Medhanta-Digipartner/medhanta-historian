@@ -39,17 +39,39 @@ async function outsideSeconds(sql: Sql | Tx, tagId: number, from: Date, to: Date
   return r?.s ?? 0;
 }
 
-/** Computes the CPV row of each finished batch x CPP tag not done yet. Returns rows added. */
+/** Most chunks one run works through (a backlog of chunks x `max` rows; the next run goes on). */
+export const CPV_MAX_CHUNKS = 50;
+
+/**
+ * Computes the CPV row of each finished batch x CPP tag not done yet, oldest first, in chunks of `max` until all are
+ * done (R10-4: one chunk per run left a backlog of new batches waiting for later runs). A batch with no values yet is
+ * passed over (a collector buffer may still send them) and the cursor moves on past it. Returns rows added.
+ */
 export async function runCpv(sql: Sql, links: Links, now = Date.now(), max = 200): Promise<number> {
+  let n = 0;
+  let after: { endKey: string; batchId: number; tagId: number } | null = null;
+  for (let chunk = 0; chunk < CPV_MAX_CHUNKS; chunk++) {
+    const r = await cpvChunk(sql, links, now, max, after);
+    n += r.added;
+    if (!r.last || r.seen < max) break;
+    after = r.last;
+  }
+  return n;
+}
+
+async function cpvChunk(sql: Sql, links: Links, now: number, max: number, after: { endKey: string; batchId: number; tagId: number } | null) {
   // the batches of a machine come from TrueBatch when it has any, else from its batch-id tag (never both: no double count)
-  const todo = await sql<{ batch_id: number; batch_no: string; product: string; machine_id: number; start_ts: Date; end_ts: Date; tag_id: number; tag: string; key: string | null }[]>`
-    select b.id::int as batch_id, b.batch_no, b.product, b.machine_id::int, b.start_ts, b.end_ts, t.id as tag_id, t.name as tag, t.spec_test_key as key
+  const todo = await sql<{ batch_id: number; batch_no: string; product: string; machine_id: number; start_ts: Date; end_ts: Date; end_key: string; tag_id: number; tag: string; key: string | null }[]>`
+    select b.id::int as batch_id, b.batch_no, b.product, b.machine_id::int, b.start_ts, b.end_ts, b.end_ts::text as end_key, t.id as tag_id, t.name as tag, t.spec_test_key as key
     from batches b join tags t on t.machine_id = b.machine_id and t.cpp and t.active and t.data_type = 'number'
     where b.end_ts is not null and b.end_ts < ${new Date(now - 10 * 60_000)} and b.end_ts > ${new Date(now - 400 * DAY)} and b.product <> ''
       and b.source = (case when exists (select from batches x where x.machine_id = b.machine_id and x.source = 'truebatch') then 'truebatch' else 'tag' end)
       and not exists (select from cpv_parameters c where c.batch_id = b.id and c.tag_id = t.id)
-    order by b.end_ts limit ${max}`;
-  if (!todo.length) return 0;
+      and ${after ? sql`(b.end_ts, b.id, t.id) > (${after.endKey}::timestamptz, ${after.batchId}::bigint, ${after.tagId}::int)` : sql`true`}
+    order by b.end_ts, b.id, t.id limit ${max}`;
+  const tail = todo[todo.length - 1];
+  const last = tail ? { endKey: tail.end_key, batchId: tail.batch_id, tagId: tail.tag_id } : null;
+  if (!todo.length) return { added: 0, seen: 0, last };
   const batchNos = [...new Set(todo.map((r) => r.batch_no))];
   const keys = [...new Set(todo.map((r) => r.key).filter((k): k is string => !!k))];
   const tb = keys.length ? await readingLimits(links, batchNos, keys) : null;
@@ -72,7 +94,7 @@ export async function runCpv(sql: Sql, links: Links, now = Date.now(), max = 200
       on conflict (batch_id, tag_id) do nothing returning id`;
     n += res.length;
   }
-  return n;
+  return { added: n, seen: todo.length, last };
 }
 
 export function validatedRange(r: { batch_no: string; tag_id: number; key: string | null },

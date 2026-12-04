@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { num, when } from '../fmt.js';
+import { num, rangeText, when } from '../fmt.js';
 import { Chart, type ChartLine } from '../components/Chart.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
@@ -69,7 +69,7 @@ export function Cpv({ me }: { me: Me }) {
           <h2>{tr.tag} · {pick && pname(pick.product)}</h2>
           <Chart height={300} lines={lines} series={[{ label: 'batch mean', t: tr.rows.map((r) => new Date(r.end).getTime() / 1000), v: tr.rows.map((r) => r.avg), color: '#e8500f', unit: tr.unit,
             lo: tr.rows.map((r) => r.min), hi: tr.rows.map((r) => r.max) }]} />
-          <p className="small">Validated range: <b>{num(tr.valid.lo)} – {num(tr.valid.hi)} {tr.unit}</b> from the {SOURCE[tr.valid.source]}{tr.valid.ref ? ` (${tr.valid.ref})` : ''}.
+          <p className="small">Validated range: <b>{rangeText(tr.valid.lo, tr.valid.hi, tr.unit)}</b> from the {SOURCE[tr.valid.source]}{tr.valid.ref ? ` (${tr.valid.ref})` : ''}.
             {' '}I-MR over batch means: mean {num(tr.chart.mean)}, UCL {num(tr.chart.ucl)}, LCL {num(tr.chart.lcl)}; Ppk {tr.chart.ppk ?? '-'}{tr.chart.capabilityNote ? ` (${tr.chart.capabilityNote})` : ''}.</p>
           {tr.signals.length ? <div className="notice small">{tr.signals.map((s) => <div key={s}>{s}</div>)}</div> : <p className="chip chip-ok">No CPV signal.</p>}
           <div className="table-wrap"><table className="register"><thead><tr><th>Batch</th><th>End</th><th>Mean</th><th>Min – max</th><th>Outside</th><th></th></tr></thead><tbody>
@@ -90,7 +90,7 @@ export function Cpv({ me }: { me: Me }) {
       </div>
       {sum && <div className="table-wrap"><table className="register"><thead><tr><th>Parameter</th><th>Batches</th><th>Mean</th><th>Ppk</th><th>Validated range</th><th>Signals</th></tr></thead><tbody>
         {sum.parameters.map((p) => <tr key={p.tagId}><td><b>{p.tag}</b></td><td>{p.batches}</td><td>{num(p.mean, p.unit)}</td><td>{p.ppk ?? '-'}</td>
-          <td className="small">{num(p.valid.lo)} – {num(p.valid.hi)} ({SOURCE[p.valid.source]})</td><td className="small">{p.signals.join(' ') || 'none'}</td></tr>)}
+          <td className="small">{rangeText(p.valid.lo, p.valid.hi, p.unit)} ({SOURCE[p.valid.source]})</td><td className="small">{p.signals.join(' ') || 'none'}</td></tr>)}
         {!sum.parameters.length && <tr><td colSpan={6} className="muted">No CPP batches of this product in the period.</td></tr>}</tbody></table></div>}
       {can(me, 'historian.cpv.approve') && sum && sum.parameters.length > 0 && <>
         <label>Conclusion<textarea value={conclusion} onChange={(e) => setConclusion(e.target.value)} placeholder="E.g. process in a state of control; signals investigated under DEV-..." /></label>

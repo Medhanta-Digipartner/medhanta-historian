@@ -91,7 +91,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   assetRoutes(app, sql, master);
   alarmRoutes(app, sql, master);
   mlRoutes(app, sql, master, o.ml, o.links ?? {});
-  maintenanceRoutes(app, sql, master, { identity: o.identity });
+  maintenanceRoutes(app, sql, master, { identity: o.identity, links: o.links ?? {} });
   contextRoutes(app, sql, master, o.links ?? {});
   cpvRoutes(app, sql, master, o.displayTz ?? 'Asia/Kolkata');
   noteRoutes(app, sql, master);

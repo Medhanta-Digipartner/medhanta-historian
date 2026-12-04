@@ -4,6 +4,7 @@ import type { Sql, Tx } from './db.js';
 import { audit } from './audit.js';
 import { parseId, requirePermission } from './auth.js';
 import { Refusal, machineNames, type Master } from './master.js';
+import { leadWorkOrders, type Links } from './links.js';
 
 /** Admin / system accounts (by login or name, PostgreSQL regex): not offered as maintenance people. */
 export const ADMIN_LOGIN = 'admin|^root$|^system|^svc[._-]|^service[._-]';
@@ -161,8 +162,14 @@ export async function lastPartChange(sql: Sql | Tx, modelId: number): Promise<nu
   return e ? e.at.getTime() / 1000 : null;
 }
 
-export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master, o: { identity?: Sql } = {}) {
+export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master, o: { identity?: Sql; links?: Links } = {}) {
   const actor = (u: { id: number; fullName: string }) => ({ id: u.id, fullName: u.fullName });
+  // R10-6: a recommendation already planned in LEAD (a work order with source_ref 'historian:rec:<id>') shows that work
+  // order and is not planned again here. No LEAD link (or the view is not there): null, the screen works as before.
+  const leadOf = async (ids: number[]) => {
+    const wos = await leadWorkOrders(o.links ?? {}, ids.map((id) => `historian:rec:${id}`));
+    return new Map((wos ?? []).map((w) => [Number(w.source_ref.split(':')[2]), { number: w.number, status: w.status, targetDate: w.target_date, assignee: w.assigned_to_name }]));
+  };
 
   app.get('/api/maintenance', { preHandler: requirePermission() }, async (req) => {
     const q = z.object({ state: z.enum(['open', 'all']).default('open'), machineId: z.coerce.number().int().optional() }).parse(req.query);
@@ -175,7 +182,8 @@ export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master
       where ${q.state === 'open' ? sql`r.status in ('open', 'planned')` : sql`true`} and ${q.machineId ? sql`r.machine_id = ${q.machineId}` : sql`true`}
       order by case r.priority when 'urgent' then 0 when 'high' then 1 when 'medium' then 2 else 3 end, r.due_date, r.id`;
     const names = await machineNames(sql, master, [...new Set(rows.map((r) => r.machineId as number))]);
-    return rows.map((r) => ({ ...r, machine: names.get(r.machineId as number) ?? null }));
+    const lead = await leadOf(rows.map((r) => r.id as number));
+    return rows.map((r) => ({ ...r, machine: names.get(r.machineId as number) ?? null, lead: lead.get(r.id as number) ?? null }));
   });
 
   const step = async (req: import('fastify').FastifyRequest, from: string[], change: (tx: Tx, id: number) => Promise<unknown>, action: string, body: unknown) => {
@@ -201,6 +209,9 @@ export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master
   app.post<{ Params: { id: string } }>('/api/maintenance/:id/plan', { preHandler: requirePermission('historian.maintenance.plan') }, async (req, reply) => {
     const b = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), assignee: z.string().trim().min(2).max(80) }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'invalid', problems: ['Give a date and who will do it.'] });
+    const recId = parseId(req.params.id);
+    const wo = recId ? (await leadOf([recId])).get(recId) : undefined;
+    if (wo) throw new Refusal(`Planned in LEAD already: work order ${wo.number}.`);
     return step(req, ['open', 'planned'], (tx, id) => tx`update maintenance_recs set status = 'planned', planned_for = ${b.data.date}, assignee = ${b.data.assignee},
       planned_by_name = ${req.user!.fullName}, updated_at = now() where id = ${id}`, 'maintenance.plan', b.data);
   });

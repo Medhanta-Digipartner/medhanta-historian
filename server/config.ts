@@ -22,6 +22,8 @@ const schema = z.object({
   TRUEBATCH_DATABASE_URL: optionalUrl,
   OPS_DATABASE_URL: optionalUrl,
   LIMS_DATABASE_URL: optionalUrl,
+  // LEAD (Logbook): work orders planned from a maintenance recommendation (report.work_order_v1, by source_ref).
+  LOGBOOK_DATABASE_URL: optionalUrl,
   // The address people open the historian at (links in published views: trend snapshots, machine pages). Default: the
   // origin of OIDC_REDIRECT_URI.
   PUBLIC_URL: optionalUrl,

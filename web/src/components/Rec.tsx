@@ -8,6 +8,8 @@ export interface Rec {
   id: number; machineId: number; modelId: number; status: string; priority: string; due: string; createdAt: string; updatedAt: string;
   plannedFor: string | null; plannedBy: string | null; assignee: string | null; closedAt: string | null; closedBy: string | null; closeNote: string | null;
   partChanged: boolean; mode: string; action: string; checks: string; effect: string;
+  /** The LEAD work order planned from this recommendation (null: none, or LEAD not linked). */
+  lead?: { number: string; status: string | null; targetDate: string | null; assignee: string | null } | null;
   machine?: { code: string; name: string } | null;
   evidence: { signal: string; status: string; value: number | null; corrected?: boolean; baseline: number | null; threshold: number | null; progress_pct: number | null;
     onset: number | null; rul_days: number | null; rul_range_days: (number | null)[] | null; rate_days?: number | null; reset_at: number | null; note: string | null;
@@ -30,6 +32,12 @@ export function why(e: Rec['evidence']) {
   return parts.join(' · ');
 }
 
+/** "Planned in LEAD: WO-26-0005 (by 23 Dec 2026, Imran Shaikh)"; a closed work order says so. */
+export function leadText(w: NonNullable<Rec['lead']>) {
+  const more = [w.targetDate ? `by ${day(w.targetDate)}` : '', w.assignee ?? ''].filter(Boolean).join(', ');
+  return `${w.status === 'closed' ? 'Done in LEAD' : 'Planned in LEAD'}: ${w.number}${more ? ` (${more})` : ''}`;
+}
+
 export function RecBox({ rec, canPlan, onChange, compact }: { rec: Rec; canPlan: boolean; onChange: () => void; compact?: boolean }) {
   const [dlg, setDlg] = useState<'plan' | 'done' | 'dismiss' | null>(null);
   const [date, setDate] = useState(String(rec.due).slice(0, 10));
@@ -48,12 +56,13 @@ export function RecBox({ rec, canPlan, onChange, compact }: { rec: Rec; canPlan:
       <div className="rec-head"><span className={`chip ${PRIO_CHIP[rec.priority]}`}>{rec.priority}</span>
         <b>{rec.action}</b></div>
       <div className="small"><b>By {day(rec.due)}</b>{e.planned_stop ? ` (at the planned stop expected ${when(e.planned_stop)}, before the safety date)` : ''}
-        {rec.status === 'planned' ? <> · <span className="chip chip-info">planned {day(rec.plannedFor)}, {rec.assignee}</span></> : null}</div>
+        {rec.lead ? <> · <span className="chip chip-info">{leadText(rec.lead)}</span></>
+          : rec.status === 'planned' ? <> · <span className="chip chip-info">planned {day(rec.plannedFor)}, {rec.assignee}</span></> : null}</div>
       {!compact && rec.checks && <div className="small">Also: {rec.checks}</div>}
       <div className="small muted">Why: {why(e)}</div>
       <div className="small muted">If ignored: {rec.effect} {e.effect ? `(${e.effect})` : ''}</div>
       {canPlan && (rec.status === 'open' || rec.status === 'planned') && <div className="row inline-row">
-        <button onClick={() => setDlg('plan')}>{rec.status === 'planned' ? 'Re-plan' : 'Plan it'}</button>
+        {!rec.lead && <button onClick={() => setDlg('plan')}>{rec.status === 'planned' ? 'Re-plan' : 'Plan it'}</button>}
         <button className="primary" onClick={() => setDlg('done')}>Done</button>
         <button onClick={() => setDlg('dismiss')}>Dismiss</button></div>}
       {dlg && <div className="overlay" onClick={() => setDlg(null)}><div className="card dialog" onClick={(ev) => ev.stopPropagation()}>

@@ -63,6 +63,13 @@ export function sqlMaster(md: Sql, schema = 'report'): Master {
 export const productAliases = (env = process.env.HISTORIAN_PRODUCT_CODES ?? (process.env.HISTORIAN_DEMO === '1' ? 'PARA500=FG-PCM500' : '')) =>
   new Map(env.split(',').map((x) => x.split('=').map((y) => y.trim())).filter((x): x is [string, string] => x.length === 2 && !!x[0] && !!x[1]));
 
+/** Writes the product-code map into app_settings ('product_codes'), so the published views give the master code (R10-5). */
+export async function setProductCodes(sql: Sql | Tx, map = productAliases()) {
+  const v = [...map].map(([a, b]) => `${a}=${b}`).join(',');
+  await sql`insert into app_settings (key, value) values ('product_codes', ${v})
+    on conflict (key) do update set value = excluded.value, updated_at = now() where app_settings.value <> excluded.value`;
+}
+
 /**
  * Product names for the product codes a machine sends (display only; the code is kept when no name is found).
  * A code that master data was read for but does not know maps to null ("no master product"); when master data could
