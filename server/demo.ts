@@ -52,7 +52,7 @@ export async function seedSignedLimits(tx: Sql | Tx, tagId: number, tagName: str
  * writes it (with the demo flag) into a volume shared ONLY with the edge container (EDGE_SHARE, read-only there), so the
  * edge never needs the app's settings file with its database password. HISTORIAN_EDGE_KEY, if set, is used instead.
  */
-export async function edgeKey(): Promise<string | undefined> {
+export async function edgeKey(sql?: Sql): Promise<string | undefined> {
   if (process.env.HISTORIAN_EDGE_KEY) return process.env.HISTORIAN_EDGE_KEY;
   const dir = process.env.EDGE_SHARE;
   if (!dir) return undefined;
@@ -62,9 +62,22 @@ export async function edgeKey(): Promise<string | undefined> {
   let key: string | undefined;
   try { key = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { key?: string }).key : undefined; } catch { key = undefined; }
   key ??= randomBytes(24).toString('base64url');
-  writeFileSync(`${file}.tmp`, JSON.stringify({ key, name: EDGE_COLLECTOR, demo: process.env.HISTORIAN_DEMO === '1' }), { mode: 0o644 });
+  const demo = process.env.HISTORIAN_DEMO === '1';
+  const products = demo && sql ? await demoSimProducts(sql) : undefined;
+  writeFileSync(`${file}.tmp`, JSON.stringify({ key, name: EDGE_COLLECTOR, demo, ...(products ? { products } : {}) }), { mode: 0o644 });
   renameSync(`${file}.tmp`, file);
   return key;
+}
+
+/** The demo master-data products the simulated press makes on a NEW demo installation (paracetamol 500 mg, metformin 500 mg). */
+export const DEMO_PRODUCTS = ['FG-PCM500', 'FG-MET500'];
+/** Machine codes of the simulated press on demo installations made before this (kept there, so the history, golden
+ * batches and per-product models stay one series). */
+export const LEGACY_DEMO_PRODUCTS = ['PARA500', 'MET850'];
+/** Which product codes the demo's simulated press sends: the old codes where batches with them exist, else master codes. */
+export async function demoSimProducts(sql: Sql | Tx): Promise<string[]> {
+  const [r] = await sql<{ legacy: boolean }[]>`select exists (select from batches where product = any(${LEGACY_DEMO_PRODUCTS})) as legacy`;
+  return r?.legacy ? LEGACY_DEMO_PRODUCTS : DEMO_PRODUCTS;
 }
 
 /** The bundled collector's key (see edgeKey); only its hash is stored. */

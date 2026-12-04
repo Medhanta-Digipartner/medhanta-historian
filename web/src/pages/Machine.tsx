@@ -12,7 +12,7 @@ import { can } from '../App.js';
 interface Live {
   machine: { id: number; code: string; name: string; type: string | null };
   tags: LiveTag[];
-  batch: { id: number; batchNo: string; product: string; start: string } | null;
+  batch: { id: number; batchNo: string; product: string; productText?: string; start: string } | null;
   findings: { id: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }[];
   alarms: { id: number; tag: string; level: string; direction: string; limit: number; start: string; worst: number; acked: boolean }[];
   connections: { name: string; kind: string; state: string | null; lastValueAt: string | null; lastError: string | null }[];
@@ -58,7 +58,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           <div className="card">
             <h2>Now</h2>
             <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : 'chip-warn'}`}>{st}</span>
-              {l.batch && <span className="chip chip-info">Batch {l.batch.batchNo} · {l.batch.product} · {dur((Date.now() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
+              {l.batch && <span className="chip chip-info wrap">Batch {l.batch.batchNo} · {l.batch.productText || l.batch.product} · {dur((Date.now() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
             {l.connections.map((c) => <div key={c.name} className="small"><b>{c.name}</b> ({c.kind.toUpperCase()}): {c.state ?? 'not seen'} · last value {ago(c.lastValueAt)}
               {c.lastError && c.state !== 'connected' ? <div className="error small">{c.lastError}</div> : null}</div>)}
           </div>

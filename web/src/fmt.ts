@@ -26,9 +26,19 @@ export function unitText(u: string | null | undefined) {
 }
 /** An on/off flag in words: a run flag as Running / Stopped, other flags as On / Off. */
 export const onOff = (v: number | null | undefined, role?: string) => (v == null ? '-' : role === 'run' ? (v >= 0.5 ? 'Running' : 'Stopped') : v >= 0.5 ? 'On' : 'Off');
-/** A tag's value for display: an on/off flag in words, a number in the app's style. */
+/** Machine state codes in words (the press's State tag: 0 stopped, 1 running, 2 fault, 3 changeover). */
+export const STATE_WORDS: Record<number, string> = { 0: 'Stopped', 1: 'Running', 2: 'Fault', 3: 'Changeover' };
+/** A state code in words; an unknown code as "state 7"; a mix (an average that is not a whole code) as "mixed". */
+export function stateWord(v: number | null | undefined) {
+  if (v == null || !Number.isFinite(v)) return '-';
+  if (Math.abs(v - Math.round(v)) > 1e-6) return 'mixed';
+  return STATE_WORDS[Math.round(v)] ?? `state ${Math.round(v)}`;
+}
+/** A tag's value for display: an on/off flag or a machine state in words, a number in the app's style. */
 export const tagValue = (t: { value: number | null | undefined; dataType?: string; role?: string }) =>
-  t.dataType === 'bool' || t.role === 'run' ? onOff(t.value, t.role) : num(t.value);
+  t.dataType === 'bool' || t.role === 'run' ? onOff(t.value, t.role) : t.role === 'state' ? stateWord(t.value) : num(t.value);
+/** The mark on an alarm raised under a limit version that was never signed (before limits had to be signed). */
+export const UNSIGNED_LIMIT = 'raised on an unsigned limit (before QA signing)';
 /** A duration in one style: "45 s", "12 min", "1 h", "1 h 30 min", "2.5 days" (two days and more). */
 export function dur(s: number | null | undefined) {
   if (s == null || !Number.isFinite(s)) return '-';

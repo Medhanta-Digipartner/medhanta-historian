@@ -21,6 +21,19 @@ import numpy as np
 DAY = 86400.0
 HOUR = 3600.0
 
+# The press's two products. Older demo installations ran PARA500 / MET850 (machine codes); new ones send the demo
+# master-data product codes, so the batches show product names from master data. The bundled collector gets the
+# list from the app (edge.json "products" -> HISTORIAN_SIM_PRODUCTS); recipes go by position (1st = paracetamol-like,
+# 2nd = the heavier metformin-like tablet), so the physics is the same whatever the codes are.
+LEGACY_PRODUCTS = ("PARA500", "MET850")
+
+
+def sim_products(env: str | None = None) -> tuple[str, ...]:
+    import os
+    raw = os.environ.get("HISTORIAN_SIM_PRODUCTS", "") if env is None else env
+    got = tuple(x.strip() for x in raw.split(",") if x.strip())
+    return got if len(got) >= 2 else LEGACY_PRODUCTS
+
 
 @dataclass
 class Fault:
@@ -80,9 +93,10 @@ class TabletPress(Machine):
     STATES = {0: "stopped", 1: "running", 2: "fault", 3: "changeover"}
     STATIONS = 36
 
-    def __init__(self, name="PRESS-01", seed=1, faults=None, t0=0.0, products=("PARA500", "MET850"), changeover_min=(25.0, 45.0),
+    def __init__(self, name="PRESS-01", seed=1, faults=None, t0=0.0, products=None, changeover_min=(25.0, 45.0),
                  cleaning_min=90.0, start_running=False):
         super().__init__(name, seed, faults or [])
+        products = tuple(products) if products else sim_products()
         self.products = products
         self.good = 0.0
         self.reject = 0.0
@@ -101,7 +115,10 @@ class TabletPress(Machine):
 
     def _target(self):
         # product recipe: target weight mg, target speed rpm, fill depth mm
-        return {"PARA500": (560.0, 55.0, 11.2), "MET850": (920.0, 42.0, 15.8)}.get(self.product, (560.0, 55.0, 11.2))
+        return ((560.0, 55.0, 11.2), (920.0, 42.0, 15.8))[self._recipe()]
+
+    def _recipe(self) -> int:
+        return (self.products.index(self.product) % 2) if self.product in self.products else 0
 
     def _start_batch(self, t):
         self.batch_no += 1
@@ -159,7 +176,7 @@ class TabletPress(Machine):
         weight = tw * self.density * (1 - 0.18 * starve) * (1 + self.n(0.006 + 0.01 * wear))
         weight *= 1 + 0.004 * math.sin(2 * math.pi * (t - self.batch_start) / (45 * 60))  # hopper level cycle
         dwell = 1.0 - 0.12 * (sp / 80.0)
-        main = (14.0 if self.product == "PARA500" else 22.0) * (weight / tw) ** 3.2 * (0.6 + 0.4 * dwell) / 0.9
+        main = (14.0 if self._recipe() == 0 else 22.0) * (weight / tw) ** 3.2 * (0.6 + 0.4 * dwell) / 0.9
         main *= 1 + self.n(0.015 + 0.06 * wear + 0.03 * starve)
         pre = 0.18 * main * (1 + self.n(0.03))
         eject = 220.0 * (1 + 0.9 * wear ** 1.5 + 1.2 * stick) * (main / 15.0) ** 0.5 * (1 + self.n(0.04))

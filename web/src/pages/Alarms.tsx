@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { get, post } from '../api.js';
-import { dur, num, when } from '../fmt.js';
+import { dur, num, UNSIGNED_LIMIT, when } from '../fmt.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
 
 interface Alarm { id: number; tagId: number; tag: string; unit: string; level: string; direction: string; limit: number; start: string; end: string | null; worst: number;
-  durationS: number; ackBy: string | null; ackAt: string | null; ackComment: string | null; ackSignatureId: number | null }
+  durationS: number; ackBy: string | null; ackAt: string | null; ackComment: string | null; ackSignatureId: number | null; unsignedLimit?: boolean }
 
 export function Alarms({ me }: { me: Me }) {
   const [state, setState] = useState<'unacked' | 'open' | 'all'>('unacked');
@@ -31,14 +31,15 @@ export function Alarms({ me }: { me: Me }) {
         <button key={s} className={state === s ? 'on' : ''} onClick={() => setState(s)}>{{ unacked: 'To acknowledge', open: 'Active now', all: 'All' }[s]}</button>)}</div>
       {err && <p className="error">{err}</p>}
       <p className="muted small">An alarm opens when a good value stays past the tag's signed limit for its delay, and closes when the value is back inside.
-        Only limits approved with an e-signature are used (Set-up shows any that are not signed). Action alarms are acknowledged with an e-signature.</p>
+        Only limits approved with an e-signature are used (Set-up shows any that are not signed). Action alarms are acknowledged with an e-signature.
+        {rows.some((a) => a.unsignedLimit) && ` Alarms marked "${UNSIGNED_LIMIT}" came from an older release that also used unsigned limits; they can still be acknowledged.`}</p>
       <div className="table-wrap"><table><thead><tr><th>Tag</th><th>Level</th><th>Started</th><th>Duration</th><th>Worst / limit</th><th>Acknowledged</th><th></th></tr></thead>
         <tbody>{rows.map((a) => (
           <tr key={a.id} className={a.level === 'action' && !a.end ? 'breakdown' : ''}>
             <td><b>{a.tag}</b></td>
             <td><span className={`chip ${a.level === 'action' ? 'chip-bad' : 'chip-warn'}`}>{a.level} {a.direction === 'hi' ? 'high' : 'low'}</span>{!a.end && <div className="small">active</div>}</td>
             <td className="nowrap">{when(a.start)}</td><td>{dur(a.durationS)}</td>
-            <td>{num(a.worst, a.unit)} <span className="muted">/ {num(a.limit)}</span></td>
+            <td>{num(a.worst, a.unit)} <span className="muted">/ {num(a.limit)}</span>{a.unsignedLimit && <div><span className="chip chip-warn wrap small">{UNSIGNED_LIMIT}</span></div>}</td>
             <td>{a.ackBy ? <span className="small">{a.ackBy}, {when(a.ackAt)}{a.ackSignatureId ? ' (signed)' : ''}<div className="muted">{a.ackComment}</div></span> : <span className="muted">-</span>}</td>
             <td className="actions-cell"><a className="button" href={trend(a)}>Trend</a>
               {!a.ackBy && can(me, 'historian.alarm.ack') && <button className="primary" onClick={() => (a.level === 'action' ? setSign(a) : setAck(a))}>

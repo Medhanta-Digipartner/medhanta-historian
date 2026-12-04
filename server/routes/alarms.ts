@@ -8,6 +8,8 @@ import { signedActions } from './auth.js';
 
 // Alarms (excursions): opened and closed by the alarm job from signed limits. A person acknowledges with a comment;
 // an ACTION-level alarm is acknowledged with an e-signature (it can lead to a deviation). Acks are insert-only.
+// Alarms raised before signed limits were the rule (an older release alarmed on unsigned limit versions) are marked
+// "unsignedLimit" on screen and in reports; they can still be acknowledged.
 
 export function alarmRoutes(app: FastifyInstance, sql: Sql, _master: Master) {
   app.get('/api/alarms', { preHandler: requirePermission() }, async (req) => {
@@ -16,8 +18,10 @@ export function alarmRoutes(app: FastifyInstance, sql: Sql, _master: Master) {
     return sql`select a.id::int, a.tag_id as "tagId", t.name as tag, t.unit, t.machine_id::int as "machineId", a.level, a.direction,
         a.limit_value as "limit", a.limit_version as "limitVersion", a.start_ts as "start", a.end_ts as "end", a.worst,
         extract(epoch from coalesce(a.end_ts, now()) - a.start_ts)::int as "durationS",
-        k.user_name as "ackBy", k.at as "ackAt", k.comment as "ackComment", k.signature_id::int as "ackSignatureId"
+        k.user_name as "ackBy", k.at as "ackAt", k.comment as "ackComment", k.signature_id::int as "ackSignatureId",
+        (l.tag_id is not null and l.signature_id is null) as "unsignedLimit"
       from alarms a join tags t on t.id = a.tag_id left join alarm_acks k on k.alarm_id = a.id
+        left join tag_limits l on l.tag_id = a.tag_id and l.version = a.limit_version
       where ${q.state === 'open' ? sql`a.end_ts is null` : q.state === 'unacked' ? sql`(k.alarm_id is null or a.end_ts is null)` : sql`true`}
         and ${q.machineId ? sql`t.machine_id = ${q.machineId}` : sql`true`}
       order by a.start_ts desc limit ${q.limit}`;

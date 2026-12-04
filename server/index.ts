@@ -18,7 +18,7 @@ const master = sqlMaster(md, process.env.MASTER_SCHEMA ?? 'report');
 const app = await buildApp({ sql, signOn, master, ml, logger: true, cookieSecure: config.COOKIE_SECURE, displayTz: config.DISPLAY_TZ });
 await app.listen({ port: config.PORT, host: config.HOST });
 // The bundled collector (plant-edge service) authenticates with HISTORIAN_EDGE_KEY from the installation's secrets.
-await ensureEdgeCollector(sql, await edgeKey());
+await ensureEdgeCollector(sql, await edgeKey(sql));
 const demo = process.env.HISTORIAN_DEMO === '1'
   ? [{ name: 'demo.setup', everyMs: 60_000, run: () => demoSetup(sql, master, ml, (m) => app.log.info(m)) }] : [];
 const jobs = config.JOBS === 'on'

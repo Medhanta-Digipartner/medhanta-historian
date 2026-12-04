@@ -8,8 +8,8 @@ export interface Equipment { itemId: string; code: string; name: string; type: s
 export interface Master {
   /** Equipment items, inactive included; only the given ids when passed. Throws ConnectionOff on a cut link. */
   equipment(ids?: string[]): Promise<Equipment[]>;
-  /** Product names by product code (master data report.product_v1), display only: empty when not readable. */
-  products?(codes: string[]): Promise<Map<string, string>>;
+  /** Product names by product code (master data report.product_v1), display only: null when not readable. */
+  products?(codes: string[]): Promise<Map<string, string> | null>;
 }
 
 export const CONNECTION_OFF = 'Connection to master data is off. Ask your administrator.';
@@ -48,23 +48,39 @@ export function sqlMaster(md: Sql, schema = 'report'): Master {
         const rows = await md.unsafe<{ code: string; name: string }[]>(`select code, name from ${schema}.product_v1 where code = any($1::text[])`, [codes]);
         return new Map(rows.map((r) => [r.code, r.name]));
       } catch {
-        return new Map();        // not granted to this product (yet), or master data is off: names are display only
+        return null;             // not granted to this product (yet), or master data is off: names are display only
       }
     },
   };
 }
 
-/** The machine's product code -> master-data product code, when they differ (HISTORIAN_PRODUCT_CODES="PARA500=FG-PCM500,..."). */
+/**
+ * The machine's product code -> master-data product code, when they differ (HISTORIAN_PRODUCT_CODES="PARA500=FG-PCM500,...").
+ * Demo: the simulated press of older demo installations sends PARA500 (= FG-PCM500, paracetamol 500 mg) and MET850
+ * (metformin 850 mg: no such product in the demo master data, so it is shown as "no master product"). New demo
+ * installations send the master codes themselves (see edgeKey in demo.ts).
+ */
 export const productAliases = (env = process.env.HISTORIAN_PRODUCT_CODES ?? (process.env.HISTORIAN_DEMO === '1' ? 'PARA500=FG-PCM500' : '')) =>
   new Map(env.split(',').map((x) => x.split('=').map((y) => y.trim())).filter((x): x is [string, string] => x.length === 2 && !!x[0] && !!x[1]));
 
-/** Product names for the product codes a machine sends (display only; the code is kept when no name is found). */
-export async function productNames(master: Master, codes: string[]): Promise<Map<string, string>> {
+/**
+ * Product names for the product codes a machine sends (display only; the code is kept when no name is found).
+ * A code that master data was read for but does not know maps to null ("no master product"); when master data could
+ * not be read at all the map is empty (no claim either way).
+ */
+export async function productNames(master: Master, codes: string[]): Promise<Map<string, string | null>> {
   const alias = productAliases();
   const want = [...new Set(codes.filter(Boolean))];
   if (!want.length || !master.products) return new Map();
   const names = await master.products([...new Set(want.map((c) => alias.get(c) ?? c))]);
-  return new Map(want.flatMap((c) => { const n = names.get(alias.get(c) ?? c); return n ? [[c, n] as [string, string]] : []; }));
+  if (!names) return new Map();
+  return new Map(want.map((c) => [c, names.get(alias.get(c) ?? c) ?? null]));
+}
+
+/** A product code in words for headings: "name (code)", "code (no master product)", or the code alone. */
+export function productLabel(names: Map<string, string | null>, code: string) {
+  const n = names.get(code);
+  return n ? `${n} (${code})` : n === null ? `${code} (no master product)` : code;
 }
 
 /** PL-08 write-time check: the machine must exist in master data and be active, else the write is refused. */

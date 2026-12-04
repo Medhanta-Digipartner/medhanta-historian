@@ -4,14 +4,16 @@ import { dur, when } from '../fmt.js';
 import { Chart, COLORS, type ChartSeries } from '../components/Chart.js';
 import type { Me } from '../App.js';
 
-interface Batch { id: number; machineId: number; batchNo: string; product: string; productName?: string | null; start: string; end: string | null; durationS: number; source: string }
+interface Batch { id: number; machineId: number; batchNo: string; product: string; productName?: string | null; productMissing?: boolean; start: string; end: string | null; durationS: number; source: string }
 interface Model { id: number; machineId: number; kind: string; version: number; params: { product?: string; names?: string[] }; approvedBy: string | null }
 interface GoldenScore { batch: { batch_no: string; product: string }; names: string[]; problems?: string[];
   score: { deviates: boolean; distance: number; progress: number; reason: string; tags: { tag: string; out_frac: number; worst_sd: number; direction: string | null; first_out_min: number | null }[];
     bands: { t_min: number[]; batch: number[][]; median: number[][]; lo: number[][]; hi: number[][] } } | null }
 
-/** Product in words: its master-data name with the machine's code, or the code alone; "no product" when the machine sent none. */
-const productText = (b: { product: string; productName?: string | null }) => (!b.product ? 'no product' : b.productName ? `${b.productName} (${b.product})` : b.product);
+/** Product in words: its master-data name with the machine's code, "code (no master product)" when master data does not
+ * know the code, or the code alone (master data not readable); "no product" when the machine sent none. */
+const productText = (b: { product: string; productName?: string | null; productMissing?: boolean }) =>
+  (!b.product ? 'no product' : b.productName ? `${b.productName} (${b.product})` : b.productMissing ? `${b.product} (no master product)` : b.product);
 
 export function Batches({ params }: { params: URLSearchParams; me: Me }) {
   const [machines, setMachines] = useState<{ id: number; code: string; type: string | null }[]>([]);

@@ -5,6 +5,10 @@ import { audit } from './audit.js';
 import { parseId, requirePermission } from './auth.js';
 import { Refusal, machineNames, type Master } from './master.js';
 
+/** Admin / system accounts (by login or name, PostgreSQL regex): not offered as maintenance people. */
+export const ADMIN_LOGIN = 'admin|^root$|^system|^svc[._-]|^service[._-]';
+export const ADMIN_NAME = '\\madmin|\\msystem\\M';
+
 // Predictive maintenance recommendations from the wear watches: WHAT (failure-mode library), BY WHEN (remaining life
 // minus a safety margin, moved earlier to a planned stop when one comes first), PRIORITY (status + days left), WHY
 // (the evidence) and the EFFECT if ignored (unplanned stop, estimated loss from the machine's own run rate).
@@ -173,9 +177,12 @@ export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master
     });
   };
 
-  // People to pick for "who does it": the core users this app already knows (everyone who has signed in here).
+  // People to pick for "who does it": the core users this app already knows (everyone who has signed in here), without
+  // admin / system accounts (they do not do maintenance work). The full list of people with a Historian right needs the
+  // identity product's published views (not read by the Historian yet).
   app.get('/api/people', { preHandler: requirePermission('historian.maintenance.plan') }, async () =>
-    sql`select id::int, full_name as name from users where username <> 'demo-seed' order by full_name`);
+    sql`select id::int, full_name as name from users where username <> 'demo-seed'
+      and username !~* ${ADMIN_LOGIN} and full_name !~* ${ADMIN_NAME} order by full_name`);
 
   app.post<{ Params: { id: string } }>('/api/maintenance/:id/plan', { preHandler: requirePermission('historian.maintenance.plan') }, async (req, reply) => {
     const b = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), assignee: z.string().trim().min(2).max(80) }).safeParse(req.body);

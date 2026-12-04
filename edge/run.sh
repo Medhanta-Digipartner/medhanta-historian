@@ -10,7 +10,9 @@ if [ -z "$COLLECTOR_KEY" ]; then
   if [ -s "$SHARE/edge.json" ]; then
     COLLECTOR_KEY=$(python -c "import json;print(json.load(open('$SHARE/edge.json'))['key'])")
     [ "$(python -c "import json;print(int(json.load(open('$SHARE/edge.json')).get('demo', False)))")" = "1" ] && HISTORIAN_DEMO=1
-    export COLLECTOR_KEY HISTORIAN_DEMO
+    # demo: the product codes the simulated press sends (the app picks them; empty = the simulator's old codes)
+    HISTORIAN_SIM_PRODUCTS=$(python -c "import json;print(','.join(json.load(open('$SHARE/edge.json')).get('products') or []))")
+    export COLLECTOR_KEY HISTORIAN_DEMO HISTORIAN_SIM_PRODUCTS
   fi
 fi
 if [ -z "$COLLECTOR_KEY" ]; then echo "no collector key: bundled collector idle"; exec sleep infinity; fi

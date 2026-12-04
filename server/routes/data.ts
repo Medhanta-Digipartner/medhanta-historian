@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Sql } from '../db.js';
 import { parseId, requirePermission } from '../auth.js';
-import { machineNames, productNames, type Master } from '../master.js';
+import { machineNames, productLabel, productNames, type Master } from '../master.js';
 
 // A plant day in the one suite style: "2026-12-01" -> "1 Dec 2026".
 const dayWords = (day: string) =>
@@ -125,7 +125,8 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
         greatest(s.last_value_at, (select max(x.ts) from samples x where x.quality = 0 and x.ts > now() - interval '1 day'
           and x.tag_id in (select t.id from tags t where t.connection_id = c.id))) as "lastValueAt"
       from connections c left join connection_status s on s.connection_id = c.id where c.machine_id = ${id}`;
-    return { machine, tags, batch: batch ?? null, findings, alarms, connections: conn, now: new Date() };
+    const batchOut = batch ? { ...batch, productText: batch.product ? productLabel(await productNames(master, [batch.product]), batch.product) : '' } : null;
+    return { machine, tags, batch: batchOut, findings, alarms, connections: conn, now: new Date() };
   });
 
   // ---- readings (logsheet) ----
@@ -203,7 +204,7 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
       extract(epoch from coalesce(b.end_ts, now()) - b.start_ts)::int as "durationS"
       from batches b where ${q.machineId ? sql`b.machine_id = ${q.machineId}` : sql`true`} order by b.start_ts desc limit ${q.limit}`;
     const names = await productNames(master, rows.map((r) => r.product));
-    return rows.map((r) => ({ ...r, productName: names.get(r.product) ?? null }));
+    return rows.map((r) => ({ ...r, productName: names.get(r.product) ?? null, productMissing: names.get(r.product) === null }));
   });
 
   // Overlay: one tag over several batches, time measured from each batch start (1-minute means; raw for <2 h batches).
@@ -238,10 +239,9 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
       select machine_id::int, batch_no, product, start_ts, end_ts from batches where id = ${id}` : [];
     if (!b) return reply.code(404).send({ error: 'not_found' });
     const names = await productNames(master, [b.product]);
-    const pname = (c: string) => (names.get(c) ? `${names.get(c)} (${c})` : c);
     return report(sql, master, b.start_ts, b.end_ts ?? new Date(), b.machine_id,
-      { title: `Batch report ${b.batch_no}${b.product ? ` · ${pname(b.product)}` : ''}`, tz,
-        batch: { id, batchNo: b.batch_no, product: b.product, productName: names.get(b.product) ?? null, running: !b.end_ts } });
+      { title: `Batch report ${b.batch_no}${b.product ? ` · ${productLabel(names, b.product)}` : ''}`, tz,
+        batch: { id, batchNo: b.batch_no, product: b.product, productName: names.get(b.product) ?? null, productMissing: names.get(b.product) === null, running: !b.end_ts } });
   });
 }
 
@@ -266,8 +266,9 @@ async function report(sql: Sql, master: Master, from: Date, to: Date, machineId:
       alertS: out.alert_s, actionS: out.action_s, gapS: out.gap_s, limits: lim ?? null });
   }
   const alarms = await sql`select a.id::int, t.name as tag, a.level, a.direction, a.limit_value as "limit", a.start_ts as "start", a.end_ts as "end", a.worst,
-      k.user_name as "ackBy", k.at as "ackAt", k.comment as "ackComment"
+      k.user_name as "ackBy", k.at as "ackAt", k.comment as "ackComment", (l.tag_id is not null and l.signature_id is null) as "unsignedLimit"
     from alarms a join tags t on t.id = a.tag_id left join alarm_acks k on k.alarm_id = a.id
+      left join tag_limits l on l.tag_id = a.tag_id and l.version = a.limit_version
     where a.start_ts < ${to} and coalesce(a.end_ts, now()) >= ${from} and ${machineId ? sql`t.machine_id = ${machineId}` : sql`true`}
     order by a.start_ts`;
   const findings = await sql`select id::int, kind, severity, title, start_ts as "start", last_ts as "last" from findings
