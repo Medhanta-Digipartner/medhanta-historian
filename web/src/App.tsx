@@ -32,7 +32,9 @@ const TABS: [string, string, string?][] = [
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [menu, setMenu] = useState(false);
   const { path, params } = useHash();
+  useEffect(() => setMenu(false), [path]);
   useEffect(() => { get<Me>('/api/me').then(setMe).catch(() => {}); }, []);
   // back from an e-signature: show the outcome and return to where the person was
   useEffect(() => {
@@ -64,9 +66,10 @@ export function App() {
     <>
       <header className="bar">
         <a className="brand" href="#/"><img src="/medhanta-mark.png" alt="" /><span><b>Medhanta Historian</b><small>Plant data + ML</small></span></a>
-        <nav>{TABS.filter(([, , p]) => !p || can(me, p)).map(([p, label]) =>
+        <button className="menu-btn" aria-expanded={menu} onClick={() => setMenu(!menu)}>{menu ? 'Close' : 'Menu'}</button>
+        <nav className={menu ? 'open' : ''}>{TABS.filter(([, , p]) => !p || can(me, p)).map(([p, label]) =>
           <a key={p} className={`tab ${top === p || (p === '/' && top === '/machine') ? 'on' : ''}`} href={`#${p}`}>{label}</a>)}</nav>
-        <span className="who">{me.fullName}<button className="link" onClick={logout}>Sign out</button></span>
+        <span className="who"><span className="who-name">{me.fullName}</span><button className="link" onClick={logout}>Sign out</button></span>
       </header>
       {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
       <main className="page">{page}</main>

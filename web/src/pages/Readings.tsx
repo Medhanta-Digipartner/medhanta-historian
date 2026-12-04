@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { limitState, num, when, whenSec } from '../fmt.js';
+import { limitState, num, onOff, when, whenSec } from '../fmt.js';
 
 // Readings table (logsheet): rows = times (newest first), columns = tags. Interval raw = every stored value;
 // 1 min / 15 min / 1 h = the average over the interval (from the summaries; min-max on hover) or the spot reading at
 // the end of the interval. Values outside the current limits are coloured; bad / uncertain / held values are marked.
 
-interface Tag { id: number; name: string; unit: string; kind: string }
+interface Tag { id: number; name: string; unit: string; kind: string; dataType?: string; role?: string }
 interface Lim { tagId: number; alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null; version: number; signed: boolean }
 interface Cell { v: number | null; q: number | null; min?: number | null; max?: number | null; held?: boolean; n?: number }
 interface Res { tags: Tag[]; limits: Lim[]; rows: { t: string; cells: Record<string, Cell> }[]; total: number; interval: string; mode: string }
@@ -55,7 +55,7 @@ export function Readings({ params }: { params: URLSearchParams }) {
     const head = ['time (plant)', ...res.tags.map((t) => `${t.name}${t.unit ? ` [${t.unit}]` : ''}`)];
     const lines = [head, ...res.rows.map((r) => [when(r.t), ...res.tags.map((t) => {
       const c = r.cells[t.id];
-      return c?.v == null ? '' : `${c.v}${c.q === 2 ? ' BAD' : c.q === 1 ? ' UNCERTAIN' : ''}${c.held ? ' (held)' : ''}`;
+      return c?.v == null ? '' : `${+c.v.toPrecision(6)}${c.q === 2 ? ' BAD' : c.q === 1 ? ' UNCERTAIN' : ''}${c.held ? ' (held)' : ''}`;
     })])].map((l) => l.map((x) => `"${String(x).replaceAll('"', '""')}"`).join(','));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
@@ -99,7 +99,7 @@ export function Readings({ params }: { params: URLSearchParams }) {
               if (!c || (c.v == null && c.q !== 2)) return <td key={t.id} className="num muted">-</td>;
               const st = c.v == null ? 'bad' : limitState(c.v, lim.get(t.id) ?? {});
               return <td key={t.id} className={`num st-${st}${c.held ? ' held' : ''}`} title={c.min != null ? `min ${num(c.min)} - max ${num(c.max)} (${c.n} values)` : c.held ? 'held: no new value at this time' : ''}>
-                {c.v == null ? <span className="flag-q bad">✕</span> : num(c.v)}{c.q === 1 && <span className="flag-q">?</span>}{c.q === 2 && c.v != null && <span className="flag-q bad">✕</span>}</td>;
+                {c.v == null ? <span className="flag-q bad">✕</span> : t.dataType === 'bool' ? (interval === 'raw' || mode === 'spot' ? onOff(c.v, t.role) : `${Math.round(c.v * 100)} % ${t.role === 'run' ? 'running' : 'on'}`) : num(c.v)}{c.q === 1 && <span className="flag-q">?</span>}{c.q === 2 && c.v != null && <span className="flag-q bad">✕</span>}</td>;
             })}</tr>)}
           {!res.rows.length && <tr><td colSpan={res.tags.length + 1} className="muted">No readings in this period.</td></tr>}
         </tbody></table></div>

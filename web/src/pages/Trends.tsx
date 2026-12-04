@@ -7,6 +7,9 @@ interface Tag { id: number; name: string; unit: string; machineId: number | null
 interface Trend { tags: { id: number; name: string; unit: string }[]; limits: { tagId: number; alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null }[];
   alarms: { tagId: number; level: string; start: string; end: string | null }[]; series: { tagId: number; source: string; t: number[]; v: (number | null)[]; lo?: (number | null)[]; hi?: (number | null)[] }[] }
 
+/** Plant time as ISO 8601 with its offset: 2026-11-27T18:36:00+05:30. */
+const plantIso = (s: number) => `${new Date(s * 1000 + 5.5 * 3600_000).toISOString().slice(0, 19)}+05:30`;
+
 const RANGES: [string, number][] = [['1h', 3600], ['6h', 6 * 3600], ['24h', 86400], ['7d', 7 * 86400], ['30d', 30 * 86400], ['45d', 45 * 86400]];
 
 export function Trends({ params }: { params: URLSearchParams }) {
@@ -52,7 +55,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
         const l = data.limits.find((x) => x.tagId === s.tagId);
         if (l) for (const [k, c, lab] of [['actionHi', '#c0352b', 'action hi'], ['actionLo', '#c0352b', 'action lo'], ['alertHi', '#b7791f', 'alert hi'], ['alertLo', '#b7791f', 'alert lo']] as const) {
           const val = l[k];
-          if (val != null) lines.push({ value: val, color: c, label: `${meta?.name.split('.').pop()} ${lab} ${val}`, axis });
+          if (val != null) lines.push({ value: val, color: c, label: `${meta?.name.split('.').pop()} ${lab} ${num(val)}`, axis });
         }
       }
     });
@@ -63,13 +66,15 @@ export function Trends({ params }: { params: URLSearchParams }) {
   const toggle = (id: number) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length >= 12 ? s : [...s, id]));
   const csv = () => {
     if (!data) return;
-    const rows = ['tag,time_utc,value,min,max'];
+    // plant time (ISO 8601 with its offset) and values rounded to 6 significant digits (no float noise), with the unit
+    const r6 = (x: number | null | undefined) => (x == null ? '' : String(+x.toPrecision(6)));
+    const rows = ['tag,unit,time_plant,value,min,max'];
     for (const s of data.series) {
-      const n = data.tags.find((t) => t.id === s.tagId)?.name;
-      s.t.forEach((t, i) => rows.push(`${n},${new Date(t * 1000).toISOString()},${s.v[i] ?? ''},${s.lo?.[i] ?? ''},${s.hi?.[i] ?? ''}`));
+      const meta = data.tags.find((t) => t.id === s.tagId);
+      s.t.forEach((t, i) => rows.push(`${meta?.name},${meta?.unit ?? ''},${plantIso(t)},${r6(s.v[i])},${r6(s.lo?.[i])},${r6(s.hi?.[i])}`));
     }
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
+    a.href = URL.createObjectURL(new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' }));
     a.download = 'trend.csv';
     a.click();
   };

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { ago, dur, num, when } from '../fmt.js';
+import { ago, dur, num, tagValue, when } from '../fmt.js';
 import { Spark } from '../components/Chart.js';
 import { Mimic, stateOf, type LiveTag } from '../components/Mimic.js';
 import type { Me } from '../App.js';
@@ -89,7 +89,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           return (
             <div key={t.id} className={`ltile ${s}`} onClick={() => openTrend(t)} title={t.description}>
               <span className="nm">{t.name.slice(t.name.indexOf('.') + 1)}{t.kind === 'calc' ? ' (calc)' : ''}</span>
-              <span className={`val v-${s}`}>{t.text != null && t.value == null ? t.text || '-' : num(t.value)} <span className="muted small">{t.unit}</span></span>
+              <span className={`val v-${s}`}>{t.text != null && t.value == null ? t.text || '-' : tagValue(t)} <span className="muted small">{t.dataType === 'bool' ? '' : t.unit}</span></span>
               <Spark points={t.spark} color={s === 'action' ? '#c0352b' : s === 'alert' ? '#b7791f' : '#e8500f'} w={160} />
               <span className="muted" style={{ fontSize: '.72rem' }}>{t.quality === 2 ? 'bad quality' : t.quality === 1 ? 'uncertain' : `last change ${dur(t.ageS)} ago`}</span>
             </div>

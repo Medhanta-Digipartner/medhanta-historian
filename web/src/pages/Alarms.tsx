@@ -30,8 +30,8 @@ export function Alarms({ me }: { me: Me }) {
       <div className="subtabs">{(['unacked', 'open', 'all'] as const).map((s) =>
         <button key={s} className={state === s ? 'on' : ''} onClick={() => setState(s)}>{{ unacked: 'To acknowledge', open: 'Active now', all: 'All' }[s]}</button>)}</div>
       {err && <p className="error">{err}</p>}
-      <p className="muted small">An alarm opens when a good value stays past the tag's current limit for its delay, and closes when the value is back inside.
-        Limits are approved with an e-signature (Set-up shows any that are not). Action alarms are acknowledged with an e-signature.</p>
+      <p className="muted small">An alarm opens when a good value stays past the tag's signed limit for its delay, and closes when the value is back inside.
+        Only limits approved with an e-signature are used (Set-up shows any that are not signed). Action alarms are acknowledged with an e-signature.</p>
       <div className="table-wrap"><table><thead><tr><th>Tag</th><th>Level</th><th>Started</th><th>Duration</th><th>Worst / limit</th><th>Acknowledged</th><th></th></tr></thead>
         <tbody>{rows.map((a) => (
           <tr key={a.id} className={a.level === 'action' && !a.end ? 'breakdown' : ''}>
@@ -60,7 +60,7 @@ function SignAck({ alarm, onClose }: { alarm: Alarm; onClose: () => void }) {
   const [ready, setReady] = useState(false);
   if (ready) return <SignDialog action="alarm.ack" payload={{ alarmId: alarm.id, comment }} title={`Acknowledge action alarm ${alarm.tag} (worst ${num(alarm.worst, alarm.unit)}, limit ${num(alarm.limit)}): "${comment}"`} onClose={onClose} />;
   return <div className="overlay" onClick={onClose}><div className="card dialog" onClick={(e) => e.stopPropagation()}>
-    <h2>Acknowledge action alarm</h2><p>{alarm.tag}: worst {num(alarm.worst, alarm.unit)} past the action limit {num(alarm.limit)}. If product may be affected, raise a deviation.</p>
+    <h2>Acknowledge action alarm</h2><p>{alarm.tag}: worst {num(alarm.worst, alarm.unit)} past the action limit {num(alarm.limit)}. If product may be affected, report it in DIVE.</p>
     <label>Comment (what was seen or done)<textarea value={comment} onChange={(e) => setComment(e.target.value)} /></label>
     <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={comment.trim().length < 3} onClick={() => setReady(true)}>Next: sign</button></div>
   </div></div>;

@@ -54,7 +54,7 @@
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .8rem; color: var(--muted); margin-top: 4px; }
 .chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 .chart-readout { min-height: 1.2em; font-size: .8rem; color: var(--fg); font-variant-numeric: tabular-nums; }
-.split.wide-right { grid-template-columns: minmax(0, 1.5fr) minmax(430px, 1fr); }
+.split.wide-right { grid-template-columns: minmax(0, 1.2fr) minmax(540px, 1fr); }
 td .bn { white-space: nowrap; }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .card-head button { min-height: 34px; padding: 4px 12px; font-size: .86rem; }
@@ -86,7 +86,25 @@ td .bn { white-space: nowrap; }
 .recbox.prio-low { border-left-color: var(--line-strong); }
 .rec-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 
-.bar nav .tab { padding: 8px 9px; }
+.bar nav .tab { padding: 8px 8px; font-size: .9rem; }
+/* Menu: one line on a laptop (1366 px); below 1280 px the tabs fold behind a Menu button. */
+.bar nav { flex-wrap: nowrap; gap: 0; }
+.menu-btn { display: none; min-height: 40px; padding: 6px 14px; }
+@media (max-width: 1279px) {
+  .menu-btn { display: inline-block; margin-left: auto; }
+  .bar nav { display: none; order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 2px; }
+  .bar nav.open { display: flex; }
+  .who { order: 2; }
+}
+@media (max-width: 760px) { .who { width: auto; } }
+@media (max-width: 480px) { .who-name { display: none; } }
+/* Phone widths: nothing wider than the screen */
+.grid2 { grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); }
+.grid3 { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.machines { grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); }
+select, input { max-width: 100%; }
+.row > label, .row > div { min-width: 0; max-width: 100%; }
+@media (max-width: 980px) { .split.wide-right { grid-template-columns: 1fr; } }
 .brand small { white-space: nowrap; }
 
 .toptags { display: grid; gap: 2px; margin-top: 2px; }

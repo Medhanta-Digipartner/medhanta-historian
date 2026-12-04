@@ -203,6 +203,37 @@ def _load_corrected(ser):
     return pdm.load_correct(ser["y"], ser["cov"], np.ones(len(ser["y"]), bool))[0]
 
 
+def forecast_curve(r: dict, grid, ys) -> dict | None:
+    """The trend + forecast line the screen draws, from the SAME estimate as the text next to it:
+      - remaining-life estimate (rul_days): the fitted wear curve, forecast up to 1.5 x the remaining life;
+      - too early, time at the current rate only (rate_days): the straight line at that rate, reaching the threshold
+        exactly at rate_days (a curve here would cross much earlier than the text says);
+      - too early, no rate: the fitted curve over the data only, no forecast (no time is claimed)."""
+    if not r.get("fit"):
+        return None
+    thr = r.get("threshold")
+    now = r["now"]
+    if r.get("rul_days") is None and r.get("rate_days") is not None and thr is not None and r.get("current") is not None:
+        rate = float(r["rate_days"])
+        cur = float(r["current"])
+        slope = (thr - cur) / max(rate, 1e-9)
+        tt = np.concatenate([np.arange(-1.0, 0.0, 0.25), np.arange(0.0, min(rate, 60.0), 0.25), [min(rate, 60.0)]])
+        return {"t": now + tt * 86400, "value": cur + slope * tt}
+    tt = (grid - now) / 86400
+    past = tt >= (r["onset"] - now) / 86400 if r.get("onset") is not None else np.ones(len(tt), bool)
+    # forecast only while it means something: with a remaining-life estimate, not once the threshold is passed, never
+    # far past it (an exponential fit runs away), and at most 1.5 x the remaining life
+    rul = r.get("rul_days")
+    horizon = 0.0 if rul is None or rul == 0 else min(60.0, rul * 1.5 + 1)
+    future = np.arange(0, horizon, 0.25) if horizon > 0 else np.zeros(0)
+    curve = {"t": np.concatenate([grid[past], now + future * 86400]),
+             "value": np.concatenate([pdm.predict(r["fit"], tt[past]), pdm.predict(r["fit"], future)])}
+    ref = [abs(x) for x in ([thr] if thr is not None else []) + [float(np.nanmax(np.abs(ys))) if np.isfinite(ys).any() else 1.0]]
+    cap = 1.25 * max(ref)
+    keep = np.abs(np.asarray(curve["value"], float)) <= cap
+    return {"t": np.asarray(curve["t"])[keep], "value": np.asarray(curve["value"])[keep]}
+
+
 @app.post("/pdm")
 def pdm_ep(b: dict = Body(...)):
     t, tags, run = _inputs(b)
@@ -242,21 +273,9 @@ def pdm_ep(b: dict = Body(...)):
         shown[:len(corr)] = corr
     r["series"] = {"t": ser["grid"][m], "value": shown[m]}
     r["series_corrected"] = corr is not None
-    if r.get("fit"):
-        tt = (ser["grid"][m] - r["now"]) / 86400
-        # forecast only while it means something: not once the threshold is passed, never far past it (an
-        # exponential fit runs away), and at most 1.5 x the remaining life
-        horizon = 0.0 if r.get("rul_days") == 0 else min(60.0, (r["rul_days"] or 14) * 1.5 + 1)
-        future = np.arange(0, horizon, 0.25) if horizon > 0 else np.zeros(0)
-        r["curve"] = {"t": np.concatenate([ser["grid"][m][tt >= (r["onset"] - r["now"]) / 86400], r["now"] + future * 86400]),
-                      "value": np.concatenate([pdm.predict(r["fit"], tt[tt >= (r["onset"] - r["now"]) / 86400]),
-                                               pdm.predict(r["fit"], future)])}
-        ys = np.asarray(ser["y"][m], float)
-        thr = r.get("threshold")
-        ref = [abs(x) for x in ([thr] if thr is not None else []) + [float(np.nanmax(np.abs(ys))) if np.isfinite(ys).any() else 1.0]]
-        cap = 1.25 * max(ref)
-        keep = np.abs(np.asarray(r["curve"]["value"], float)) <= cap
-        r["curve"] = {"t": np.asarray(r["curve"]["t"])[keep], "value": np.asarray(r["curve"]["value"])[keep]}
+    curve = forecast_curve(r, ser["grid"][m], np.asarray(ser["y"][m], float))
+    if curve is not None:
+        r["curve"] = curve
     return _clean(r)
 
 

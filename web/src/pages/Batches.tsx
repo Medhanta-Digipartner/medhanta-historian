@@ -4,11 +4,14 @@ import { dur, when } from '../fmt.js';
 import { Chart, COLORS, type ChartSeries } from '../components/Chart.js';
 import type { Me } from '../App.js';
 
-interface Batch { id: number; machineId: number; batchNo: string; product: string; start: string; end: string | null; durationS: number; source: string }
+interface Batch { id: number; machineId: number; batchNo: string; product: string; productName?: string | null; start: string; end: string | null; durationS: number; source: string }
 interface Model { id: number; machineId: number; kind: string; version: number; params: { product?: string; names?: string[] }; approvedBy: string | null }
 interface GoldenScore { batch: { batch_no: string; product: string }; names: string[]; problems?: string[];
   score: { deviates: boolean; distance: number; progress: number; reason: string; tags: { tag: string; out_frac: number; worst_sd: number; direction: string | null; first_out_min: number | null }[];
     bands: { t_min: number[]; batch: number[][]; median: number[][]; lo: number[][]; hi: number[][] } } | null }
+
+/** Product in words: its master-data name with the machine's code, or the code alone; "no product" when the machine sent none. */
+const productText = (b: { product: string; productName?: string | null }) => (!b.product ? 'no product' : b.productName ? `${b.productName} (${b.product})` : b.product);
 
 export function Batches({ params }: { params: URLSearchParams; me: Me }) {
   const [machines, setMachines] = useState<{ id: number; code: string; type: string | null }[]>([]);
@@ -21,11 +24,13 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
   const [models, setModels] = useState<Model[]>([]);
   const [gold, setGold] = useState<GoldenScore | null>(null);
   const [goldErr, setGoldErr] = useState<string | null>(null);
+  const [shown, setShown] = useState(25);
   useEffect(() => { get<{ id: number; code: string; type: string | null }[]>('/api/machines').then((ms) => {
     setMachines(ms); if (!machine) setMachine(ms.find((m) => /press/i.test(m.type ?? ''))?.id ?? ms[0]?.id ?? null); }); }, []);
   useEffect(() => {
     if (!machine) return;
-    get<Batch[]>(`/api/batches?machineId=${machine}&limit=200`).then((b) => { setBatches(b); setSel(b.filter((x) => x.end).slice(0, 4).map((x) => x.id)); });
+    setShown(25);
+    get<Batch[]>(`/api/batches?machineId=${machine}&limit=500`).then((b) => { setBatches(b); setSel(b.filter((x) => x.end).slice(0, 4).map((x) => x.id)); });
     get<typeof tags>(`/api/tags?machineId=${machine}`).then((t) => { const n = t.filter((x) => x.dataType === 'number'); setTags(n); setTag(n.find((x) => x.name.endsWith('MainForce'))?.id ?? n[0]?.id ?? null); });
     get<Model[]>(`/api/models?machineId=${machine}`).then((ms) => setModels(ms.filter((m) => m.kind === 'golden')));
   }, [machine]);
@@ -33,11 +38,12 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
     if (!tag || !sel.length) { setOverlay(null); return; }
     get<{ batches: { batch: Batch; t: number[]; v: (number | null)[] }[] }>(`/api/batch-overlay?tag=${tag}&batches=${sel.join(',')}`).then(setOverlay);
   }, [tag, sel]);
-  const series: ChartSeries[] = useMemo(() => (overlay?.batches ?? []).map((b, i) => ({ label: `${b.batch.batchNo} ${b.batch.product}`, t: b.t, v: b.v, color: COLORS[i % COLORS.length]! })), [overlay]);
+  const series: ChartSeries[] = useMemo(() => (overlay?.batches ?? []).map((b, i) => ({ label: `${b.batch.batchNo} ${b.batch.product}`, t: b.t, v: b.v, color: COLORS[i % COLORS.length]!, unit: tags.find((t) => t.id === tag)?.unit })), [overlay]);
   const compare = async (b: Batch) => {
     const m = models.filter((x) => x.params.product === b.product).sort((a, c) => c.version - a.version)[0];
     setGold(null); setGoldErr(null);
-    if (!m) { setGoldErr(`No golden batch for ${b.product} yet. Make one in ML insights.`); return; }
+    if (!b.product) { setGoldErr(`Batch ${b.batchNo} has no product (the machine sent none at its start), so it cannot be compared with a golden batch.`); return; }
+    if (!m) { setGoldErr(`No golden batch for ${productText(b)} yet. Make one in ML insights.`); return; }
     try { setGold(await get<GoldenScore>(`/api/ml/golden/${m.id}/batch/${b.id}`)); } catch (e) { setGoldErr((e as Error).message); }
   };
   const unit = tags.find((t) => t.id === tag)?.unit;
@@ -72,12 +78,14 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
         </div>
         <div className="card">
           <h2>Batches</h2>
-          <div className="table-wrap" style={{ maxHeight: 640, overflow: 'auto' }}><table className="register"><thead><tr><th></th><th>Batch</th><th>Start</th><th>Length</th><th></th></tr></thead><tbody>
-            {batches.map((b) => <tr key={b.id}>
+          <div className="table-wrap"><table className="register"><thead><tr><th></th><th>Batch</th><th>Start</th><th>Length</th><th></th></tr></thead><tbody>
+            {batches.slice(0, shown).map((b) => <tr key={b.id}>
               <td><input type="checkbox" checked={sel.includes(b.id)} onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id].slice(-12)))} /></td>
-              <td><b className="bn">{b.batchNo}</b><div className="muted small">{b.product}{!b.end ? ' · running' : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small">{dur(b.durationS)}</td>
+              <td><b className="bn">{b.batchNo}</b><div className="muted small">{productText(b)}{!b.end ? ' · running' : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small nowrap">{dur(b.durationS)}</td>
               <td className="actions-cell compact"><button onClick={() => compare(b)}>Golden</button><a className="button" href={`#/reports?batch=${b.id}`}>Report</a></td></tr>)}
           </tbody></table></div>
+          {batches.length > shown && <div className="row inline-row"><button onClick={() => setShown(shown + 25)}>Show {Math.min(25, batches.length - shown)} more</button>
+            <span className="muted small">{shown} of {batches.length} batches</span></div>}
         </div>
       </div>
     </>

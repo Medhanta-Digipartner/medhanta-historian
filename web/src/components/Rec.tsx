@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { post } from '../api.js';
+import { useEffect, useState } from 'react';
+import { get, post } from '../api.js';
 import { days, num, when } from '../fmt.js';
 
 // A predictive maintenance recommendation: what to do, by when, priority, why, and the effect if ignored,
@@ -17,7 +17,8 @@ export const PRIO_CHIP: Record<string, string> = { urgent: 'chip-bad', high: 'ch
 const day = (d: string | null) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '-');
 
 export function why(e: Rec['evidence']) {
-  const parts = [`${e.signal} is ${num(e.value)}${e.corrected ? ' (corrected for product)' : ''}`];
+  // the value the analysis uses: the typical (median) value over the last 6 running hours, not one reading
+  const parts = [`${e.signal} is ${num(e.value)} (typical of the last 6 running hours${e.corrected ? ', corrected for product' : ''})`];
   if (e.baseline != null) parts.push(`normal ${num(e.baseline)}`);
   if (e.threshold != null) parts.push(`failure threshold ${num(e.threshold)}`);
   if (e.progress_pct != null) parts.push(`${e.progress_pct} % of the way`);
@@ -36,6 +37,8 @@ export function RecBox({ rec, canPlan, onChange, compact }: { rec: Rec; canPlan:
   const [note, setNote] = useState('');
   const [part, setPart] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [people, setPeople] = useState<{ id: number; name: string }[]>([]);
+  useEffect(() => { if (dlg === 'plan' && !people.length) get<typeof people>('/api/people').then(setPeople).catch(() => {}); }, [dlg]);
   const send = async (path: string, body: object) => {
     try { await post(`/api/maintenance/${rec.id}/${path}`, body); setDlg(null); onChange(); } catch (e) { setErr((e as Error).message); }
   };
@@ -57,13 +60,15 @@ export function RecBox({ rec, canPlan, onChange, compact }: { rec: Rec; canPlan:
         <h2>{dlg === 'plan' ? 'Plan the maintenance' : dlg === 'done' ? 'Maintenance done' : 'Dismiss the recommendation'}</h2>
         <p className="small"><b>{rec.machine?.code ?? ''}</b> {rec.action}</p>
         {dlg === 'plan' && <><label>Date<input type="date" value={date} onChange={(ev) => setDate(ev.target.value)} /></label>
-          <label>Who<input value={who} onChange={(ev) => setWho(ev.target.value)} placeholder="name or team" /></label></>}
+          <label>Who<select value={who} onChange={(ev) => setWho(ev.target.value)}><option value="">Pick a person</option>
+            {who && !people.some((p) => p.name === who) && <option value={who}>{who}</option>}
+            {people.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}</select></label></>}
         {dlg === 'done' && <><label>What was done<textarea value={note} onChange={(ev) => setNote(ev.target.value)} placeholder="e.g. drive-end bearing replaced, alignment checked" /></label>
           <label className="check"><input type="checkbox" checked={part} onChange={(ev) => setPart(ev.target.checked)} />A part was changed (the wear trend starts again from now)</label></>}
         {dlg === 'dismiss' && <label>Reason<textarea value={note} onChange={(ev) => setNote(ev.target.value)} placeholder="why no action is needed" /></label>}
         {err && <p className="error">{err}</p>}
         <div className="actions"><button onClick={() => setDlg(null)}>Cancel</button>
-          <button className="primary" onClick={() => (dlg === 'plan' ? send('plan', { date, assignee: who }) : dlg === 'done' ? send('done', { note, partChanged: part }) : send('dismiss', { reason: note }))}>Save</button></div>
+          <button className="primary" disabled={dlg === 'plan' ? !who : note.trim().length < 3} onClick={() => (dlg === 'plan' ? send('plan', { date, assignee: who }) : dlg === 'done' ? send('done', { note, partChanged: part }) : send('dismiss', { reason: note }))}>Save</button></div>
       </div></div>}
     </div>
   );

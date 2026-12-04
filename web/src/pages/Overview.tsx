@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { ago, num } from '../fmt.js';
+import { ago, num, tagValue } from '../fmt.js';
 import { byShort, stateOf, type LiveTag } from '../components/Mimic.js';
 import { kindOf } from '../kind.js';
 
@@ -62,7 +62,7 @@ export function Overview() {
                 <span className={`chip ${CHIP[st] ?? ''}`}>{st}</span></div>
               <div className="kv">{(KEY[kindOf(m.type, m.code) ?? ''] ?? Object.keys(v).slice(0, 4)).map((k) => {
                 const t = v[k];
-                return <div key={k}><small>{k}</small><b className={`v-${stateOf(t)}`}>{t ? num(t.value) : '-'}</b> <span className="muted small">{t?.unit}</span></div>;
+                return <div key={k}><small>{k}</small><b className={`v-${stateOf(t)}`}>{t ? tagValue(t) : '-'}</b> <span className="muted small">{t?.unit}</span></div>;
               })}</div>
               {l?.batch && <div className="small">Batch <b>{l.batch.batchNo}</b> · {l.batch.product}</div>}
               <div className="row" style={{ margin: 0 }}>

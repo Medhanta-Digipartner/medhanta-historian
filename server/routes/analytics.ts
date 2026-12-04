@@ -35,11 +35,14 @@ export function analyticsRoutes(app: FastifyInstance, sql: Sql) {
     const iv = { '10m': '10 minutes', '1h': '1 hour', '1d': '1 day' }[d.bucket];
     const windowMin = (d.to.getTime() - d.from.getTime()) / 60000;
 
-    // Rate: alarm starts per bucket (ISA-18.2 target < 1 per 10 minutes).
+    // Rate: alarm starts per bucket (ISA-18.2 target < 1 per 10 minutes); every bucket of the range, empty ones as 0.
     const rate = await sql<{ t: Date; count: number }[]>`
-      select date_bin(${iv}::interval, a.start_ts, ${d.from}) as t, count(*)::int as count
-      from alarms a join tags t on t.id = a.tag_id
-      where a.start_ts >= ${d.from} and a.start_ts < ${d.to} ${mClause} group by 1 order by 1`;
+      with c as (select date_bin(${iv}::interval, a.start_ts, ${d.from}) as t, count(*)::int as count
+        from alarms a join tags t on t.id = a.tag_id
+        where a.start_ts >= ${d.from} and a.start_ts < ${d.to} ${mClause} group by 1)
+      select g.t, coalesce(c.count, 0)::int as count
+      from generate_series(${d.from}::timestamptz, ${d.to}::timestamptz - interval '1 microsecond', ${iv}::interval) g(t)
+      left join c on c.t = g.t order by g.t`;
 
     // Per 10-minute windows for the target metric and flood detection (grouped by operator area / machine).
     const per10 = await sql<{ w: Date; area: string | null; machine_id: number; count: number }[]>`
@@ -99,7 +102,7 @@ export function analyticsRoutes(app: FastifyInstance, sql: Sql) {
       select id, name, unit, data_type as "dataType" from tags where id = ${d.tagId}`;
     if (!tag) return reply.code(404).send({ error: 'not_found' });
     if (tag.dataType !== 'number') return reply.code(400).send({ error: 'invalid', problems: ['SPC needs a numeric tag.'] });
-    const [lim] = await sql<{ action_lo: number | null; action_hi: number | null }[]>`select action_lo, action_hi from current_limits where tag_id = ${d.tagId}`;
+    const [lim] = await sql<{ action_lo: number | null; action_hi: number | null }[]>`select action_lo, action_hi from signed_limits where tag_id = ${d.tagId}`;
     const spec: Spec = { lsl: lim?.action_lo ?? null, usl: lim?.action_hi ?? null };
 
     // Good points in time order (rollup means, hourly means or raw good values), newest `limit` kept.

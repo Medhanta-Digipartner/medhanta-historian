@@ -2,12 +2,12 @@
 // Colours: green inside limits, amber past an alert limit, red past an action limit, grey when the value is bad or old.
 // Moving parts move with the real speed (turret, fan, pump shaft), and stop when the machine stops.
 import type { ReactNode } from 'react';
-import { num, limitState } from '../fmt.js';
+import { num, tagValue, limitState } from '../fmt.js';
 import { kindOf } from '../kind.js';
 
 export interface LiveTag {
   id: number; name: string; unit: string; value: number | null; text: string | null; quality: number | null; ageS: number | null; scanMs: number;
-  alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null; alarm: string | null; role: string; kind: string;
+  alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null; alarm: string | null; role: string; kind: string; dataType?: string;
   description: string; spark: [number, number][]; connState?: string | null;
 }
 export type Values = Record<string, LiveTag>;
@@ -30,7 +30,7 @@ const BG: Record<string, string> = { ok: '#e4f5ea', plain: '#ffffff', alert: '#f
 /** A value label on the drawing: name, value + unit, coloured by state. */
 function Val({ x, y, t, label, w = 118, onPick }: { x: number; y: number; t?: LiveTag; label: string; w?: number; onPick?: (t: LiveTag) => void }) {
   const s = stateOf(t);
-  const v = t ? (t.value == null ? '?' : num(t.value)) : '-';
+  const v = t ? (t.value == null ? '?' : tagValue(t)) : '-';
   return (
     <g transform={`translate(${x},${y})`} className="mimic-val" onClick={() => t && onPick?.(t)} style={{ cursor: t ? 'pointer' : 'default' }}>
       <rect width={w} height={40} rx={8} fill={BG[s]} stroke={s === 'plain' ? '#d9d3ce' : FILL[s]} strokeWidth={s === 'action' ? 2 : 1} />

@@ -128,6 +128,15 @@ export async function recommend(sql: Sql, w: Watch, r: PdmResult): Promise<numbe
   });
 }
 
+/** A part change (seen in the data, or recorded by a person) supersedes the watch's open wear findings that started
+ *  before it: they are closed, each with an audit line saying why. Returns how many were closed. */
+export async function closeWearFindings(q: Sql | Tx, modelId: number, at: Date, reason: string, actor: { id: number | null; fullName: string } = { id: null, fullName: 'historian' }) {
+  const closed = await q<{ id: number }[]>`update findings set closed_at = now() where model_id = ${modelId} and kind = 'pdm' and closed_at is null
+    and start_ts < ${at} returning id::int`;
+  for (const f of closed) await audit(q, { actor, action: 'finding.close', objectType: 'finding', objectId: f.id, reason });
+  return closed.length;
+}
+
 /** The last part change for a watch (the wear trend starts again there). */
 export async function lastPartChange(sql: Sql | Tx, modelId: number): Promise<number | null> {
   const [e] = await sql<{ at: Date }[]>`select at from maintenance_events where model_id = ${modelId} and kind = 'part_change' order by at desc limit 1`;
@@ -164,6 +173,10 @@ export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master
     });
   };
 
+  // People to pick for "who does it": the core users this app already knows (everyone who has signed in here).
+  app.get('/api/people', { preHandler: requirePermission('historian.maintenance.plan') }, async () =>
+    sql`select id::int, full_name as name from users where username <> 'demo-seed' order by full_name`);
+
   app.post<{ Params: { id: string } }>('/api/maintenance/:id/plan', { preHandler: requirePermission('historian.maintenance.plan') }, async (req, reply) => {
     const b = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), assignee: z.string().trim().min(2).max(80) }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'invalid', problems: ['Give a date and who will do it.'] });
@@ -178,8 +191,11 @@ export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master
     return step(req, ['open', 'planned'], async (tx, id) => {
       await tx`update maintenance_recs set status = 'done', closed_at = now(), closed_by_name = ${req.user!.fullName}, close_note = ${b.data.note},
         part_changed = ${b.data.partChanged}, updated_at = now() where id = ${id}`;
-      if (b.data.partChanged) await tx`insert into maintenance_events (machine_id, model_id, at, kind, note, by_name)
-        select machine_id, model_id, ${at}, 'part_change', ${b.data.note}, ${req.user!.fullName} from maintenance_recs where id = ${id}`;
+      if (b.data.partChanged) {
+        const [e] = await tx<{ model_id: number }[]>`insert into maintenance_events (machine_id, model_id, at, kind, note, by_name)
+          select machine_id, model_id, ${at}, 'part_change', ${b.data.note}, ${req.user!.fullName} from maintenance_recs where id = ${id} returning model_id::int`;
+        if (e) await closeWearFindings(tx, e.model_id, at, `superseded: part changed (maintenance done: ${b.data.note})`, actor(req.user!));
+      }
     }, 'maintenance.done', { ...b.data, at });
   });
 

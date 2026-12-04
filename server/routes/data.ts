@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Sql } from '../db.js';
 import { parseId, requirePermission } from '../auth.js';
-import { machineNames, type Master } from '../master.js';
+import { machineNames, productNames, type Master } from '../master.js';
 
 // A plant day in the one suite style: "2026-12-01" -> "1 Dec 2026".
 const dayWords = (day: string) =>
@@ -61,7 +61,7 @@ export async function windowStats(sql: Sql, tagId: number, from: Date, to: Date)
 /** Seconds a tag spent outside its limits in a window, from raw values held until the next value. */
 export async function timeOutside(sql: Sql, tagId: number, from: Date, to: Date) {
   const [r] = await sql<{ alert_s: number; action_s: number; gap_s: number }[]>`
-    with l as (select * from current_limits where tag_id = ${tagId}),
+    with l as (select * from signed_limits where tag_id = ${tagId}),
     s as (
       select ts, value, quality, least(coalesce(lead(ts) over (order by ts), ${to}::timestamptz), ${to}::timestamptz) as nxt
       from samples where tag_id = ${tagId} and ts >= ${from} and ts < ${to}
@@ -83,7 +83,7 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     const meta = await sql<{ id: number; name: string; unit: string; dataType: string }[]>`
       select t.id, t.name, t.unit, t.data_type as "dataType" from tags t where t.id = any(${ids})`;
     const limits = await sql`select tag_id as "tagId", alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi"
-      from current_limits where tag_id = any(${ids})`;
+      from signed_limits where tag_id = any(${ids})`;
     const alarms = await sql`select id::int, tag_id as "tagId", level, direction, start_ts as "start", end_ts as "end", worst from alarms
       where tag_id = any(${ids}) and start_ts <= ${q.data.to} and coalesce(end_ts, now()) >= ${q.data.from} order by start_ts limit 500`;
     const out = [];
@@ -107,7 +107,7 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
         (select coalesce(json_agg(json_build_array(extract(epoch from r.bucket)::int, round(r.avg::numeric, 4)) order by r.bucket), '[]')
            from rollup_1m r where r.tag_id = t.id and r.bucket > now() - interval '60 minutes') as spark
       from tags t
-      left join current_limits l on l.tag_id = t.id
+      left join signed_limits l on l.tag_id = t.id
       left join connection_status cs on cs.connection_id = t.connection_id
       left join lateral (select ts, value, text_value, quality from samples s where s.tag_id = t.id and s.ts > now() - interval '1 day'
                          order by ts desc limit 1) last on true
@@ -138,14 +138,14 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
       page: z.coerce.number().int().min(0).default(0), size: z.coerce.number().int().min(10).max(500).default(100) }).safeParse(req.query);
     if (!q.success || q.data.to <= q.data.from) return reply.code(400).send({ error: 'invalid', problems: ['Pick a machine or tags and a period.'] });
     const d = q.data;
-    const tags = await sql<{ id: number; name: string; unit: string; kind: string }[]>`
-      select id, name, unit, kind from tags where active and data_type <> 'text'
+    const tags = await sql<{ id: number; name: string; unit: string; kind: string; dataType: string; role: string }[]>`
+      select id, name, unit, kind, data_type as "dataType", role from tags where active and data_type <> 'text'
         and ${d.tags ? sql`id = any(${d.tags.split(',').map(Number)})` : d.machineId ? sql`machine_id = ${d.machineId} and role not in ('batch_id', 'product')` : sql`false`}
       order by name limit 20`;
     if (!tags.length) return { tags: [], rows: [], total: 0 };
     const ids = tags.map((t) => t.id);
     const limits = await sql`select tag_id as "tagId", alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi",
-      version, signature_id is not null as signed from current_limits where tag_id = any(${ids})`;
+      version, signature_id is not null as signed from signed_limits where tag_id = any(${ids})`;
     const from = d.from, to = d.to > new Date() ? new Date() : d.to;
     type Cell = { v: number | null; q: number | null; min?: number | null; max?: number | null; held?: boolean; n?: number };
     let times: Date[] = [];
@@ -199,9 +199,11 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
   // ---- batches ----
   app.get('/api/batches', { preHandler: requirePermission() }, async (req) => {
     const q = z.object({ machineId: z.coerce.number().int().optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
-    return sql`select b.id::int, b.machine_id::int as "machineId", b.batch_no as "batchNo", b.product, b.start_ts as "start", b.end_ts as "end", b.source,
+    const rows = await sql<{ product: string }[]>`select b.id::int, b.machine_id::int as "machineId", b.batch_no as "batchNo", b.product, b.start_ts as "start", b.end_ts as "end", b.source,
       extract(epoch from coalesce(b.end_ts, now()) - b.start_ts)::int as "durationS"
       from batches b where ${q.machineId ? sql`b.machine_id = ${q.machineId}` : sql`true`} order by b.start_ts desc limit ${q.limit}`;
+    const names = await productNames(master, rows.map((r) => r.product));
+    return rows.map((r) => ({ ...r, productName: names.get(r.product) ?? null }));
   });
 
   // Overlay: one tag over several batches, time measured from each batch start (1-minute means; raw for <2 h batches).
@@ -235,22 +237,32 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
     const [b] = id ? await sql<{ machine_id: number; batch_no: string; product: string; start_ts: Date; end_ts: Date | null }[]>`
       select machine_id::int, batch_no, product, start_ts, end_ts from batches where id = ${id}` : [];
     if (!b) return reply.code(404).send({ error: 'not_found' });
+    const names = await productNames(master, [b.product]);
+    const pname = (c: string) => (names.get(c) ? `${names.get(c)} (${c})` : c);
     return report(sql, master, b.start_ts, b.end_ts ?? new Date(), b.machine_id,
-      { title: `Batch report ${b.batch_no}${b.product ? ` (${b.product})` : ''}`, tz, batch: { id, batchNo: b.batch_no, product: b.product, running: !b.end_ts } });
+      { title: `Batch report ${b.batch_no}${b.product ? ` · ${pname(b.product)}` : ''}`, tz,
+        batch: { id, batchNo: b.batch_no, product: b.product, productName: names.get(b.product) ?? null, running: !b.end_ts } });
   });
 }
 
 async function report(sql: Sql, master: Master, from: Date, to: Date, machineId: number | null, extra: Record<string, unknown>) {
-  const tags = await sql<{ id: number; name: string; unit: string; description: string; machine_id: number | null; data_type: string }[]>`
-    select id, name, unit, description, machine_id::int, data_type from tags
+  const tags = await sql<{ id: number; name: string; unit: string; description: string; machine_id: number | null; data_type: string; role: string }[]>`
+    select id, name, unit, description, machine_id::int, data_type, role from tags
     where active and data_type = 'number' and ${machineId ? sql`machine_id = ${machineId}` : sql`true`} order by name`;
   const rows = [];
   for (const t of tags) {
     const st = await windowStats(sql, t.id, from, to);
+    // A counter (good / reject count) is reported as what was made in the period, not as a mean; a state code has no
+    // meaningful mean or spread either.
+    const kind = t.role === 'good_count' || t.role === 'reject_count' ? 'counter' : t.role === 'state' ? 'state' : 'value';
+    // sum of the counts up (a reset to zero at a new batch is not counted as negative production)
+    const made = kind === 'counter' ? (await sql<{ made: number | null }[]>`select sum(greatest(d, 0)) as made from
+      (select value - lag(value) over (order by ts) as d from samples where tag_id = ${t.id} and ts >= ${from} and ts < ${to} and quality = 0) x`)[0]?.made ?? null : null;
+    if (kind !== 'value') { st.avg = null; st.sd = null; }
     const out = await timeOutside(sql, t.id, from, to);
     const [lim] = await sql`select alert_lo as "alertLo", alert_hi as "alertHi", action_lo as "actionLo", action_hi as "actionHi", version,
-      signature_id is not null as signed from current_limits where tag_id = ${t.id}`;
-    rows.push({ tagId: t.id, name: t.name, unit: t.unit, description: t.description, machineId: t.machine_id, ...st,
+      signature_id is not null as signed from signed_limits where tag_id = ${t.id}`;
+    rows.push({ tagId: t.id, name: t.name, unit: t.unit, description: t.description, machineId: t.machine_id, kind, made, ...st,
       alertS: out.alert_s, actionS: out.action_s, gapS: out.gap_s, limits: lim ?? null });
   }
   const alarms = await sql`select a.id::int, t.name as tag, a.level, a.direction, a.limit_value as "limit", a.start_ts as "start", a.end_ts as "end", a.worst,

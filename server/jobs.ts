@@ -61,7 +61,7 @@ const cursors = new Map<number, number>();   // tag id -> last evaluated sample 
  */
 export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: number[]; fromMs: number }): Promise<number> {
   const limits = await sql<LimitRow[]>`select l.tag_id, l.version, l.alert_lo, l.alert_hi, l.action_lo, l.action_hi, l.delay_s
-    from current_limits l join tags t on t.id = l.tag_id where t.active ${history ? sql`and l.tag_id = any(${history.tags})` : sql``}`;
+    from signed_limits l join tags t on t.id = l.tag_id where t.active ${history ? sql`and l.tag_id = any(${history.tags})` : sql``}`;
   let changes = 0;
   type Open = { id: number; start_ts: Date; worst: number };
   for (const l of limits) {
@@ -146,19 +146,24 @@ export async function runCalcTags(sql: Sql, now = Date.now()): Promise<number> {
     }
     const ts = Math.floor(now / t.scan_ms) * t.scan_ms;
     lastCalc.set(t.id, now);
-    // Latest value of each input, if not older than 3 scan periods of that input (else the input is missing).
-    const pts = await sql<{ name: string; value: number | null; quality: number; scan_ms: number; ts: Date }[]>`
-      select t.name, s.value, s.quality, t.scan_ms, s.ts from tags t
-      join lateral (select value, quality, ts from samples where tag_id = t.id and ts <= ${new Date(ts)} and ts > ${new Date(ts - 3600_000)}
+    // Latest value of each input (within a day). A machine value is stored when it changes (deadband, or an OPC UA
+    // subscription that reports changes only), so an old value from a CONNECTED source still holds and is good; it is
+    // uncertain only when its connection is not connected (or, for an input without a connection, older than 3 scans).
+    const pts = await sql<{ name: string; value: number | null; quality: number; scan_ms: number; ts: Date; conn: string | null; has_conn: boolean }[]>`
+      select t.name, s.value, s.quality, t.scan_ms, s.ts, cs.state as conn, t.connection_id is not null as has_conn from tags t
+      join lateral (select value, quality, ts from samples where tag_id = t.id and ts <= ${new Date(ts)} and ts > ${new Date(ts - 86400_000)}
                     order by ts desc limit 1) s on true
+      left join connection_status cs on cs.connection_id = t.connection_id
       where t.name = any(${c.uses!})`;
     let quality: 0 | 1 | 2 = 0;
     const point = new Map<string, number | null>();
     for (const p of pts) {
-      const stale = ts - p.ts.getTime() > Math.max(3 * p.scan_ms, 600_000 + p.scan_ms);   // deadband: a flat input is resent every 10 min
+      const old = ts - p.ts.getTime() > Math.max(3 * p.scan_ms, 600_000 + p.scan_ms);
+      const stale = old && (p.has_conn ? p.conn !== 'connected' : true);
       point.set(p.name, p.quality === 2 ? null : p.value);
       quality = Math.max(quality, p.quality === 2 ? 2 : stale ? 1 : p.quality) as 0 | 1 | 2;
     }
+    if (pts.length < c.uses!.length) quality = 2;                 // an input with no value in the last day
     const win = new Map<string, number | null>();
     for (const w of windows(c.ast!)) {
       const from = new Date(ts - w.minutes * 60_000);
@@ -168,13 +173,17 @@ export async function runCalcTags(sql: Sql, now = Date.now()): Promise<number> {
         select case ${w.fn}
           when 'avg' then (select avg(value) from s) when 'wmin' then (select min(value) from s) when 'wmax' then (select max(value) from s)
           when 'stddev' then (select stddev_samp(value) from s)
-          when 'rate' then (select ((array_agg(value order by ts desc))[1] - (array_agg(value order by ts))[1])
-                                   / nullif(extract(epoch from max(ts) - min(ts)) / 60, 0) from s)
+          -- a counter only counts up: a drop (counter reset at a batch change) is not a negative rate
+          when 'rate' then (select greatest(0, ((array_agg(value order by ts desc))[1] - (array_agg(value order by ts))[1])
+                                   / nullif(extract(epoch from max(ts) - min(ts)) / 60, 0)) from s)
           when 'total' then (select sum(value * extract(epoch from coalesce(nxt, ${new Date(ts)}::timestamptz) - ts)) / 3600 from s)
         end as v`;
       win.set(winKey(w), r?.v ?? null);
     }
     const v = evaluate(c.ast!, (n) => point.get(n) ?? null, (k) => win.get(k) ?? null);
+    // The result has the quality of its inputs. Good inputs with no result (e.g. 0 / 0 while a machine stands) store
+    // nothing: that is not bad data.
+    if (v == null && quality === 0) continue;
     out.push([t.id, ts, v, null, v == null ? 2 : quality, null]);
   }
   if (out.length) await ingest(sql, null, out);
@@ -262,12 +271,7 @@ export async function runBatchesFromTags(sql: Sql): Promise<number> {
         open = null; n++;
       }
       if (!open && v) {
-        let product = '';
-        if (t.product_tag) {
-          const [p] = await sql<{ text_value: string | null }[]>`select text_value from samples where tag_id = ${t.product_tag}
-            and ts between ${r.ts} and ${new Date(r.ts.getTime() + 600_000)} and coalesce(text_value, '') <> '' order by ts limit 1`;
-          product = p?.text_value ?? '';
-        }
+        const product = await productAt(sql, t.product_tag, r.ts);
         const [b] = await sql<{ id: number }[]>`insert into batches (machine_id, batch_no, product, start_ts, source)
           values (${t.machine_id}, ${v}, ${product}, ${r.ts}, 'tag') on conflict (machine_id, batch_no, source) do nothing returning id::int`;
         if (b) { open = { id: b.id, no: v }; n++; }
@@ -279,9 +283,25 @@ export async function runBatchesFromTags(sql: Sql): Promise<number> {
 
 async function productAt(sql: Sql, productTag: number | null, ts: Date) {
   if (!productTag) return '';
+  // the product in force at the start: a product tag is stored when it changes, so the last value before the start
+  // (or one set within 10 min after it, for a product changed with the batch) and not only one sent at the start
   const [p] = await sql<{ text_value: string | null }[]>`select text_value from samples where tag_id = ${productTag}
-    and ts between ${ts} and ${new Date(ts.getTime() + 600_000)} and coalesce(text_value, '') <> '' order by ts limit 1`;
+    and ts <= ${new Date(ts.getTime() + 600_000)} and ts > ${new Date(ts.getTime() - 30 * 86400_000)} and quality <> 2
+    and coalesce(text_value, '') <> '' order by ts desc limit 1`;
   return p?.text_value ?? '';
+}
+
+/** Batches recorded without a product (before the product lookup above): fill in the product in force at the start. */
+export async function fillBatchProducts(sql: Sql): Promise<number> {
+  const bs = await sql<{ id: number; start_ts: Date; product_tag: number | null }[]>`
+    select b.id::int, b.start_ts, (select p.id from tags p where p.machine_id = b.machine_id and p.role = 'product' and p.active limit 1) as product_tag
+    from batches b where b.product = '' and b.source = 'tag' order by b.start_ts limit 200`;
+  let n = 0;
+  for (const b of bs) {
+    const product = await productAt(sql, b.product_tag, b.start_ts);
+    if (product) { await sql`update batches set product = ${product} where id = ${b.id} and product = ''`; n++; }
+  }
+  return n;
 }
 
 /** Batches in batch-id values older than the earliest batch already known (each one closed by the next change). */
@@ -319,6 +339,7 @@ export function startJobs(sql: Sql, log: (msg: string, e?: unknown) => void, ext
     { name: 'calc-history', everyMs: 20_000, run: () => runCalcBackfill(sql) },
     { name: 'alarms', everyMs: 10_000, run: () => runAlarms(sql) },
     { name: 'batches', everyMs: 30_000, run: () => runBatchesFromTags(sql) },
+    { name: 'batch-products', everyMs: 600_000, run: () => fillBatchProducts(sql) },
     ...extra,
   ];
   const last = new Map<string, number>();

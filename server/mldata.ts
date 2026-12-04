@@ -18,6 +18,16 @@ export async function machineTags(sql: Sql, machineId: number) {
     select id, name, role, kind, unit from tags where machine_id = ${machineId} and active and data_type <> 'text' order by name`;
 }
 
+const HOLD_S = 6 * 3600;
+/** Fills gaps of a state series with the last known value (at most HOLD_S seconds old). */
+export function holdLast(t: number[], v: (number | null)[], before: { t: number; v: number | null } | null = null, holdS = HOLD_S): (number | null)[] {
+  let last = before;
+  return t.map((x, i) => {
+    if (v[i] != null) { last = { t: x, v: v[i]! }; return v[i]!; }
+    return last && last.v != null && x - last.t <= holdS ? last.v : null;
+  });
+}
+
 /** Evenly spaced means (step seconds) of the machine's analysis tags plus its running flag (role 'run'). */
 export async function machineData(sql: Sql, machineId: number, from: Date, to: Date, stepS = 300, only?: string[]): Promise<MachineData> {
   const all = await machineTags(sql, machineId);
@@ -39,7 +49,14 @@ export async function machineData(sql: Sql, machineId: number, from: Date, to: D
   const tags: Record<string, (number | null)[]> = {};
   const names: Record<string, number> = {};
   for (const t of use) { tags[shortName(t.name)] = col(t.id); names[shortName(t.name)] = t.id; }
-  const running = runTag ? col(runTag.id).map((v) => (v == null ? null : v >= 0.5 ? 1 : 0)) : null;
+  let running: (number | null)[] | null = null;
+  if (runTag) {
+    // An on/off flag is stored when it changes (and as a keep-alive), not every minute: it holds its last state until
+    // the next value (at most 6 h, else unknown), so the windows in between count as running or stopped.
+    const [before] = await sql<{ value: number | null; ts: Date }[]>`select value, ts from samples where tag_id = ${runTag.id} and quality = 0
+      and ts < ${from} and ts > ${new Date(from.getTime() - HOLD_S * 1000)} order by ts desc limit 1`;
+    running = holdLast(times, col(runTag.id), before ? { t: before.ts.getTime() / 1000, v: before.value } : null).map((v) => (v == null ? null : v >= 0.5 ? 1 : 0));
+  }
   return { t: times, tags, running, names };
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
-import { TZ, when } from '../fmt.js';
+import { TZ, num, when } from '../fmt.js';
 
 // The app's date style everywhere (29 Nov, 18:36), in the plant's time zone.
 const fDay = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
@@ -49,9 +49,13 @@ function merge(series: ChartSeries[]) {
   return [xs, ...cols] as uPlot.AlignedData;
 }
 
-export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime = true, onZoom, onPick }: {
+export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime = true, onZoom, onPick, yLabel, y2Label, yFrom0 }: {
   series: ChartSeries[]; lines?: ChartLine[]; ranges?: ChartRange[]; height?: number; xIsTime?: boolean;
   onZoom?: (from: number, to: number) => void; onPick?: (t: number) => void;
+  /** Axis titles; by default the unit(s) of the series on that axis. */
+  yLabel?: string; y2Label?: string;
+  /** The y axis starts at 0 (counts). */
+  yFrom0?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const readout = useRef<HTMLDivElement>(null);
@@ -63,7 +67,7 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
     const bands: uPlot.Band[] = [];
     for (const x of series) {
       s.push({ label: x.label, stroke: x.color, width: 1.6, scale: x.axis === 1 ? 'y2' : 'y', spanGaps: false, dash: x.dash ? [6, 4] : undefined,
-        value: (_u, v) => (v == null ? '-' : `${+v.toPrecision(5)}${x.unit ? ' ' + x.unit : ''}`) });
+        value: (_u, v) => (v == null ? '-' : num(v, x.unit)) });
       if (x.lo && x.hi) {
         s.push({ label: `${x.label} min`, stroke: 'transparent', scale: x.axis === 1 ? 'y2' : 'y', show: true, value: () => '' });
         s.push({ label: `${x.label} max`, stroke: 'transparent', scale: x.axis === 1 ? 'y2' : 'y', value: () => '' });
@@ -92,11 +96,15 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
       }
       c.restore();
     };
+    // axis titles: the unit of the series on each axis (several units joined), unless given
+    const unitsOf = (axis: 0 | 1) => [...new Set(series.filter((x) => (x.axis ?? 0) === axis).map((x) => x.unit ?? '').filter(Boolean))].join(', ');
+    const l0 = yLabel ?? unitsOf(0), l1 = y2Label ?? unitsOf(1);
     const opts: uPlot.Options = {
       width: ref.current.clientWidth, height, series: s, bands,
-      scales: { x: { time: xIsTime }, y: { auto: true }, ...(twoAxes ? { y2: { auto: true } } : {}) },
+      scales: { x: { time: xIsTime }, y: yFrom0 ? { auto: true, range: (_u, _min, max) => [0, Math.max(1, max)] } : { auto: true }, ...(twoAxes ? { y2: { auto: true } } : {}) },
       axes: [{ stroke: '#666b73', grid: { stroke: '#f0ece9' }, size: 46, values: (_u, v) => (xIsTime ? timeTicks(v) : v.map(hours)) },
-        { stroke: '#666b73', grid: { stroke: '#f0ece9' }, size: 60 }, ...(twoAxes ? [{ scale: 'y2', side: 1, stroke: '#666b73', grid: { show: false }, size: 60 } as uPlot.Axis] : [])],
+        { stroke: '#666b73', grid: { stroke: '#f0ece9' }, size: 60, ...(l0 ? { label: l0, labelSize: 18, labelFont: '12px system-ui' } : {}) },
+        ...(twoAxes ? [{ scale: 'y2', side: 1, stroke: '#666b73', grid: { show: false }, size: 60, ...(l1 ? { label: l1, labelSize: 18, labelFont: '12px system-ui' } : {}) } as uPlot.Axis] : [])],
       cursor: { drag: { x: true, y: false } },
       legend: { show: false },
       hooks: {
@@ -111,7 +119,7 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
           const parts = series.map((sr) => {
             const col = s.findIndex((q) => q.label === sr.label);
             const v = (u.data[col] as (number | null)[])[i];
-            return `${sr.label}: ${v == null ? '-' : `${+v.toPrecision(5)}${sr.unit ? ' ' + sr.unit : ''}`}`;
+            return `${sr.label}: ${v == null ? '-' : num(v, sr.unit)}`;
           });
           el.textContent = `${xIsTime ? stamp(x) : hours(x)}  ·  ${parts.join('  ·  ')}`;
         }],
@@ -131,7 +139,7 @@ export function Chart({ series, lines = [], ranges = [], height = 320, xIsTime =
     const ro = new ResizeObserver(() => plot.current?.setSize({ width: el.clientWidth, height }));
     ro.observe(el);
     return () => { ro.disconnect(); el.removeEventListener('click', click); plot.current?.destroy(); plot.current = null; };
-  }, [series, lines, ranges, height, xIsTime]);
+  }, [series, lines, ranges, height, xIsTime, yLabel, y2Label, yFrom0]);
   return (
     <div>
       <div ref={ref} className="chart-box" />

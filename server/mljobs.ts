@@ -1,7 +1,7 @@
 import type { Sql } from './db.js';
 import type { MlClient } from './ml.js';
 import { analyzePdm, scoreGolden, scoreMspc } from './routes/ml.js';
-import { recommend, type PdmResult } from './maintenance.js';
+import { closeWearFindings, recommend, type PdmResult } from './maintenance.js';
 
 // Scoring jobs: only APPROVED models (signed) make findings. A finding is a suggestion for a person, never an action.
 //   anomaly: every 5 min, last 6 h scored; an alarm episode becomes (or extends) an 'anomaly' finding with the
@@ -11,6 +11,8 @@ import { recommend, type PdmResult } from './maintenance.js';
 
 type Row = { id: number; machine_id: number; kind: string; version: number; params: Record<string, unknown>; body: Record<string, unknown>; approved_signature_id: number | null };
 type Log = (m: string, e?: unknown) => void;
+const plantDay = (d: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: process.env.DISPLAY_TZ ?? 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })
+  .format(d).replace(/\bSept\b/, 'Sep');
 const backscored = new Set<number>();
 
 async function latestApproved(sql: Sql, kind: string) {
@@ -61,6 +63,9 @@ export async function runPdm(sql: Sql, ml: MlClient) {
   for (const m of await latestApproved(sql, 'pdm')) {
     const r = await analyzePdm(sql, ml, m, true) as PdmResult;
     await recommend(sql, m, r);                     // the maintenance recommendation (what, by when, why)
+    // a part change seen in the data (the signal stepped down) supersedes the wear findings of the old part
+    if (r.reset_at) await sql.begin((tx) => closeWearFindings(tx, m.id, new Date(r.reset_at! * 1000),
+      `superseded: part change seen in the data on ${plantDay(new Date(r.reset_at! * 1000))} (the signal stepped down)`));
     if (r.status !== 'warn' && r.status !== 'alarm') continue;
     const tag = String(m.params.tag);
     const span = (d: number) => (d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1)} days`);

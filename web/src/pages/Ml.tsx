@@ -22,6 +22,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
   const [err, setErr] = useState<string | null>(null);
   const [sign, setSign] = useState<Model | null>(null);
   const [recs, setRecs] = useState<Rec[]>([]);
+  const [closing, setClosing] = useState<Finding | null>(null);
   const reload = () => machine && Promise.all([get<Model[]>(`/api/models?machineId=${machine}`).then(setModels), get<Finding[]>(`/api/findings?machineId=${machine}`).then(setFindings),
     get<Rec[]>(`/api/maintenance?machineId=${machine}`).then(setRecs)]);
   useEffect(() => { get<typeof machines>('/api/machines').then((m) => { setMachines(m); if (!machine && m[0]) setMachine(m[0].id); }); }, []);
@@ -50,7 +51,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
       {findings.length > 0 && <div className="card"><h2>Open findings</h2>{findings.map((f) => <div key={f.id} className={`finding ${f.severity}`}>
         <b>{f.title}</b><span className="small muted">{f.kind} · {when(f.start)} – {when(f.last)}</span>
         <TopTags detail={f.detail} />
-        {can(me, 'historian.alarm.ack') && <span><button onClick={() => { const r = prompt('Reason to close (what was checked or done)'); if (r) void run('close', () => post(`/api/findings/${f.id}/close`, { reason: r })); }}>Close</button></span>}
+        {can(me, 'historian.alarm.ack') && <span><button onClick={() => setClosing(f)}>Close</button></span>}
       </div>)}</div>}
 
       <div className="grid2">
@@ -85,9 +86,20 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
           {can(me, 'historian.model.train') && machine && <GoldenForm machine={machine} onDone={() => void reload()} />}
         </div>
       </>}
+      {closing && <CloseFinding finding={closing} onClose={() => setClosing(null)}
+        onDone={(reason) => { setClosing(null); void run('close', () => post(`/api/findings/${closing.id}/close`, { reason })); }} />}
       {sign && <SignDialog action="model.approve" payload={{ modelId: sign.id }} title={`Approve ${sign.kind} model v${sign.version} for use (findings start after approval)`} onClose={() => setSign(null)} />}
     </>
   );
+}
+
+function CloseFinding({ finding, onClose, onDone }: { finding: Finding; onClose: () => void; onDone: (reason: string) => void }) {
+  const [reason, setReason] = useState('');
+  return <div className="overlay" onClick={onClose}><div className="card dialog" onClick={(e) => e.stopPropagation()}>
+    <h2>Close the finding</h2><p className="small"><b>{finding.title}</b><br /><span className="muted">{when(finding.start)} – {when(finding.last)}</span></p>
+    <label>Reason (what was checked or done)<textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+    <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={reason.trim().length < 3} onClick={() => onDone(reason.trim())}>Close finding</button></div>
+  </div></div>;
 }
 
 function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: number | null; model?: Model; me: Me; busy: string | null;
@@ -121,7 +133,7 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
       {!model && <p className="muted">{can(me, 'historian.model.train') ? 'No model yet. Train one on a normal period below.' : 'No model yet. An engineer trains one on a normal period; you approve it here.'}</p>}
       {model && <>
         <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">v{model.version}, normal period {when(model.from)} – {when(model.to)}{model.params.byProduct ? ', one model per product' : ''}</span></div>
-        {series.length > 0 && <Chart series={series} height={240} lines={[{ value: 1, color: '#c0352b', label: 'limit (99 %)' }]}
+        {series.length > 0 && <Chart series={series} height={240} yLabel="score / 99 % limit" lines={[{ value: 1, color: '#c0352b', label: 'limit (99 %)' }]}
           ranges={score!.episodes.map((e) => ({ from: e.start, to: e.end, color: '#c0352b22' }))} onPick={pick} />}
         <p className="muted small">T²: the combination of tags is unusual inside the normal pattern. SPE: the tags no longer move together as normal. Above 1 = beyond the 99 % limit;
           shaded = alarm episodes (3 of 6 five-minute windows over a limit). Click a point to see which tags caused it.</p>
@@ -166,7 +178,7 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
         {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}
       {rec && <RecBox rec={rec} canPlan={canPlan} onChange={onChange} />}
       {!rec && r && r.status !== 'normal' && !model.approvedBy && <p className="muted small">A maintenance recommendation appears here once the watch is approved.</p>}
-      {series.length > 0 && <Chart series={series} height={200} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
+      {series.length > 0 && <Chart series={series} height={200} yLabel={p.tag} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
       <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">threshold {p.threshold != null ? num(p.threshold) : `+${(p.thresholdRel ?? 0) * 100}% over normal`}</span></div>
     </div>
   );

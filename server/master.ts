@@ -8,6 +8,8 @@ export interface Equipment { itemId: string; code: string; name: string; type: s
 export interface Master {
   /** Equipment items, inactive included; only the given ids when passed. Throws ConnectionOff on a cut link. */
   equipment(ids?: string[]): Promise<Equipment[]>;
+  /** Product names by product code (master data report.product_v1), display only: empty when not readable. */
+  products?(codes: string[]): Promise<Map<string, string>>;
 }
 
 export const CONNECTION_OFF = 'Connection to master data is off. Ask your administrator.';
@@ -40,7 +42,29 @@ export function sqlMaster(md: Sql, schema = 'report'): Master {
         throw e;
       }
     },
+    products: async (codes) => {
+      if (!codes.length) return new Map();
+      try {
+        const rows = await md.unsafe<{ code: string; name: string }[]>(`select code, name from ${schema}.product_v1 where code = any($1::text[])`, [codes]);
+        return new Map(rows.map((r) => [r.code, r.name]));
+      } catch {
+        return new Map();        // not granted to this product (yet), or master data is off: names are display only
+      }
+    },
   };
+}
+
+/** The machine's product code -> master-data product code, when they differ (HISTORIAN_PRODUCT_CODES="PARA500=FG-PCM500,..."). */
+export const productAliases = (env = process.env.HISTORIAN_PRODUCT_CODES ?? (process.env.HISTORIAN_DEMO === '1' ? 'PARA500=FG-PCM500' : '')) =>
+  new Map(env.split(',').map((x) => x.split('=').map((y) => y.trim())).filter((x): x is [string, string] => x.length === 2 && !!x[0] && !!x[1]));
+
+/** Product names for the product codes a machine sends (display only; the code is kept when no name is found). */
+export async function productNames(master: Master, codes: string[]): Promise<Map<string, string>> {
+  const alias = productAliases();
+  const want = [...new Set(codes.filter(Boolean))];
+  if (!want.length || !master.products) return new Map();
+  const names = await master.products([...new Set(want.map((c) => alias.get(c) ?? c))]);
+  return new Map(want.flatMap((c) => { const n = names.get(alias.get(c) ?? c); return n ? [[c, n] as [string, string]] : []; }));
 }
 
 /** PL-08 write-time check: the machine must exist in master data and be active, else the write is refused. */

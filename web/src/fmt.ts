@@ -7,21 +7,39 @@ const dtfSec = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', 
 export const whenSec = (d: string | number | Date | null | undefined) => (d == null ? '-' : `${dtfSec.format(new Date(d)).replace(/\bSept\b/, 'Sep')} IST`);
 export const when = (d: string | number | Date | null | undefined) => (d == null ? '-' : `${dtf.format(new Date(d)).replace(/\bSept\b/, 'Sep')} IST`);
 export const time = (d: string | number | Date | null | undefined) => (d == null ? '-' : tf.format(new Date(d)));
+// Numbers in one style everywhere: Indian digit grouping (1,23,456), decimals by size.
+const nf = [0, 1, 2, 3].map((d) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
+/** A plain number in the app's style (Indian grouping); `digits` fixes the decimals. */
+export const fmtNum = (v: number, digits: number) => nf[Math.max(0, Math.min(3, digits))]!.format(v);
 export function num(v: number | null | undefined, unit = '') {
   if (v == null || !Number.isFinite(v)) return '-';
   const a = Math.abs(v);
-  const s = a >= 100000 ? Math.round(v).toLocaleString('en-IN') : a >= 1000 ? v.toFixed(0) : a >= 100 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : v.toFixed(3);
-  return unit ? `${s} ${unit}` : s;
+  const s = fmtNum(v, a >= 1000 ? 0 : a >= 100 ? 1 : a >= 1 ? 2 : 3);
+  return unit ? `${s} ${unitText(unit)}` : s;
 }
+/** A count (whole number, Indian grouping). */
+export const count = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? '-' : fmtNum(Math.round(v), 0));
+/** Units as people write them: degC -> °C, m3/h -> m³/h, /m3 -> /m³ (machines send plain ASCII). */
+export function unitText(u: string | null | undefined) {
+  if (!u) return '';
+  return u.replace(/^deg\s?C$/i, '°C').replace(/^deg\s?F$/i, '°F').replace(/m3\b/g, 'm³').replace(/m2\b/g, 'm²');
+}
+/** An on/off flag in words: a run flag as Running / Stopped, other flags as On / Off. */
+export const onOff = (v: number | null | undefined, role?: string) => (v == null ? '-' : role === 'run' ? (v >= 0.5 ? 'Running' : 'Stopped') : v >= 0.5 ? 'On' : 'Off');
+/** A tag's value for display: an on/off flag in words, a number in the app's style. */
+export const tagValue = (t: { value: number | null | undefined; dataType?: string; role?: string }) =>
+  t.dataType === 'bool' || t.role === 'run' ? onOff(t.value, t.role) : num(t.value);
+/** A duration in one style: "45 s", "12 min", "1 h", "1 h 30 min", "2.5 days" (two days and more). */
 export function dur(s: number | null | undefined) {
-  if (s == null) return '-';
+  if (s == null || !Number.isFinite(s)) return '-';
   if (s < 60) return `${Math.round(s)} s`;
-  if (s < 3600) return `${Math.round(s / 60)} min`;
-  if (s < 86400 * 2) return `${(s / 3600).toFixed(1)} h`;
-  return `${(s / 86400).toFixed(1)} d`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  if (s < 86400 * 2) { const h = Math.floor(m / 60), r = m % 60; return r ? `${h} h ${r} min` : `${h} h`; }
+  return `${fmtNum(s / 86400, 1)} days`;
 }
 /** A time span given in days, as people say it: "8 h", "2.6 days". */
-export const days = (d: number | null | undefined) => (d == null ? '-' : d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1)} days`);
+export const days = (d: number | null | undefined) => (d == null ? '-' : d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${fmtNum(d, 1)} days`);
 export const ago = (d: string | null | undefined) => (d ? dur((Date.now() - new Date(d).getTime()) / 1000) + ' ago' : 'never');
 export const short = (name: string) => name.slice(name.indexOf('.') + 1);
 /** Limit state of a value: ok | alert | action | none */

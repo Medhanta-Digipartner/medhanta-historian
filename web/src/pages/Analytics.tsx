@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { num, short, when, dur } from '../fmt.js';
+import { count, fmtNum, num, short, when, dur } from '../fmt.js';
 import { ruleBreakSummary } from '../../../shared/spc.js';
 import { Chart, COLORS, type ChartLine, type ChartSeries } from '../components/Chart.js';
 
@@ -79,7 +79,7 @@ function Spc() {
     <div className="split">
       <div className="card">
         {err && <p className="error">{err}</p>}
-        {data && <Chart series={series} lines={lines} height={360} />}
+        {data && <Chart series={series} lines={lines} height={360} yLabel={data.chart === 'cusum' ? 'cumulative sum' : data.tag.unit || data.tag.name} />}
         {data && <SpcStats data={data} />}
       </div>
       <div className="card">
@@ -123,7 +123,7 @@ interface AlarmAnalytics {
   badActors: { tagId: number; tag: string; machineId: number | null; area: string | null; count: number; standingS: number; actionN: number }[];
   stale: { id: number; tag: string; level: string; start: string; ageH: number }[];
   chattering: { tag: string; count: number }[];
-  staleHours: number;
+  staleHours: number; bucket: string;
 }
 
 function AlarmPerf() {
@@ -145,19 +145,19 @@ function AlarmPerf() {
         {err && <p className="error">{err}</p>}
         {data && <>
           <div className="pill-row" style={{ gap: 12, marginBottom: 8 }}>
-            <Tile label="Alarms" value={String(data.summary.total)} />
-            <Tile label="Per 10 min" value={data.summary.perTenMin.toFixed(2)} note={`target < ${data.summary.target}`} />
-            <Tile label="Peak / 10 min" value={String(data.summary.peakTenMin)} />
-            <Tile label="Flood windows" value={String(data.summary.floodWindows)} note={`> ${data.summary.floodThreshold} / 10 min`} />
+            <Tile label="Alarms" value={count(data.summary.total)} />
+            <Tile label="Per 10 min" value={fmtNum(data.summary.perTenMin, 2)} note={`target < ${data.summary.target}`} />
+            <Tile label="Peak / 10 min" value={count(data.summary.peakTenMin)} />
+            <Tile label="Flood windows" value={count(data.summary.floodWindows)} note={`> ${data.summary.floodThreshold} / 10 min`} />
           </div>
-          <Chart series={rateSeries} height={200} />
+          <Chart series={rateSeries} height={200} yLabel={`alarms per ${data.bucket === '1d' ? 'day' : data.bucket === '1h' ? 'hour' : '10 min'}`} yFrom0 />
           <h2>Bad actors (top tags)</h2>
           <table className="register"><thead><tr><th>Tag</th><th>Area</th><th>Count</th><th>Standing</th><th>Action</th></tr></thead><tbody>
-            {data.badActors.map((b) => <tr key={b.tagId}><td>{b.tag}</td><td className="muted small">{b.area ?? '-'}</td><td>{b.count}</td><td>{dur(b.standingS)}</td><td>{b.actionN || ''}</td></tr>)}
+            {data.badActors.map((b) => <tr key={b.tagId}><td>{b.tag}</td><td className="muted small">{b.area ?? '-'}</td><td>{count(b.count)}</td><td>{dur(b.standingS)}</td><td>{count(b.actionN ?? 0)}</td></tr>)}
           </tbody></table>
           {!!data.stale.length && <><h2>Stale / standing alarms (open &gt; {data.staleHours} h, unacknowledged)</h2>
             <table className="register"><thead><tr><th>Tag</th><th>Level</th><th>Since</th><th>Age</th></tr></thead><tbody>
-              {data.stale.map((s) => <tr key={s.id}><td>{s.tag}</td><td>{s.level}</td><td className="muted small">{when(s.start)}</td><td>{s.ageH} h</td></tr>)}
+              {data.stale.map((s) => <tr key={s.id}><td>{s.tag}</td><td>{s.level}</td><td className="muted small">{when(s.start)}</td><td>{dur(s.ageH * 3600)}</td></tr>)}
             </tbody></table></>}
           {!!data.floods.length && <p className="small"><b>Floods:</b> {data.floods.slice(0, 5).map((f) => `${f.area ?? 'machine ' + f.machineId}: ${f.count} in a 10-min window`).join('; ')}</p>}
         </>}

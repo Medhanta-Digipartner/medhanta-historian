@@ -1,6 +1,6 @@
-import type { Sql } from './db.js';
+import type { Sql, Tx } from './db.js';
 import { runAlarms } from './jobs.js';
-import { audit } from './audit.js';
+import { audit, contentHash } from './audit.js';
 import type { Master } from './master.js';
 import type { MlClient } from './ml.js';
 import { hashKey } from './routes/edge.js';
@@ -13,11 +13,39 @@ import { AHU_REGISTER_MAP } from '../shared/ahu-map.js';
 // TRUEBATCH_DEMO), the simulated plant set up the way an engineer would: three machines from master data, their
 // connections, a browse of each, tags imported from it, roles, calculated tags, limits, and once the simulated
 // history is in, ML models (left unapproved: QA approves them on screen). Every change is audited as "demo seed".
-// Limits set here are NOT signed (marked so); they exist so the demo shows alarms on day one. Never for a plant.
+// Alarms use only signed limits, so the demo limits are signed by a DEMO-ONLY "demo seed" person (a users row that
+// cannot sign in: no core employee has its id), with the reason saying so. Never for a plant.
 
 export const EDGE_COLLECTOR = 'plant-edge';
 const SEED = { id: null, fullName: 'demo seed (DEMO-ONLY simulated plant)' };
 const REASON = 'demo seed: simulated plant for the demo installation (not plant data)';
+/** Fixed id of the DEMO-ONLY signer (not a core employee id: core ids are random v4 UUIDs). */
+export const DEMO_SIGNER = { employeeId: '00000000-0000-4000-8000-00000000de00', username: 'demo-seed', fullName: 'demo seed (DEMO-ONLY simulated plant)' };
+
+/** The DEMO-ONLY signer of the seeded limits (made once). */
+export async function demoSigner(tx: Sql | Tx): Promise<number> {
+  const [u] = await tx<{ id: number }[]>`insert into users (employee_id, username, full_name)
+    values (${DEMO_SIGNER.employeeId}, ${DEMO_SIGNER.username}, ${DEMO_SIGNER.fullName})
+    on conflict (employee_id) do update set full_name = excluded.full_name returning id::int`;
+  return u!.id;
+}
+
+/** Seeds one limit set, signed by the DEMO-ONLY signer (signature row + audit), so alarms use it from day one. */
+export async function seedSignedLimits(tx: Sql | Tx, tagId: number, tagName: string,
+  l: { alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null; delayS: number }) {
+  const [have] = await tx`select 1 from tag_limits where tag_id = ${tagId} limit 1`;
+  if (have) return false;
+  const signer = await demoSigner(tx);
+  const content = { tag: tagName, tagId, ...l };
+  const reason = `${REASON}; signed by the demo seed (DEMO-ONLY)`;
+  const [sig] = await tx<{ id: number }[]>`insert into signatures (user_id, signer_name, meaning, object_type, object_id, reason, content_hash)
+    values (${signer}, ${DEMO_SIGNER.fullName}, 'Approved tag limits', 'tag', ${String(tagId)}, ${reason}, ${contentHash(content)}) returning id::int`;
+  await tx`insert into tag_limits (tag_id, version, alert_lo, alert_hi, action_lo, action_hi, delay_s, signature_id)
+    values (${tagId}, 1, ${l.alertLo}, ${l.alertHi}, ${l.actionLo}, ${l.actionHi}, ${l.delayS}, ${sig!.id})`;
+  await audit(tx, { actor: { id: signer, fullName: DEMO_SIGNER.fullName }, action: 'limits.seed', objectType: 'tag', objectId: tagId,
+    new: { ...l, signed: true, signatureId: sig!.id }, reason });
+  return true;
+}
 
 /**
  * The bundled collector's key, without any secret in the installation config: the app makes a random key once and
@@ -80,7 +108,7 @@ const LIMITS: Record<Sim, Record<string, [number | null, number | null, number |
   pump: { VibRMS: [null, null, 4.5, 7.1, 120], BearingTemp: [null, null, 70, 80, 120] },
 };
 const CALCS: Record<Sim, (c: string) => { name: string; expression: string; unit: string }[]> = {
-  press: (c) => [{ name: `${c}.RejectRate_pct`, unit: '%', expression: `if([${c}.Output] > 0, 100 * rate([${c}.RejectCount], 10) / (rate([${c}.GoodCount], 10) + rate([${c}.RejectCount], 10)), 0)` }],
+  press: (c) => [{ name: `${c}.RejectRate_pct`, unit: '%', expression: `if(rate([${c}.GoodCount], 10) + rate([${c}.RejectCount], 10) > 0, 100 * rate([${c}.RejectCount], 10) / (rate([${c}.GoodCount], 10) + rate([${c}.RejectCount], 10)), 0)` }],
   ahu: (c) => [{ name: `${c}.FilterLoad_pct`, unit: '%', expression: `clamp(100 * ([${c}.FilterDP] - 140) / (450 - 140), 0, 100)` }],
   pump: (c) => [{ name: `${c}.HydraulicPower_kW`, unit: 'kW', expression: `([${c}.DischargePressure] - [${c}.SuctionPressure]) * 100 * [${c}.Flow] / 3600` },
     { name: `${c}.VibRMS_avg15`, unit: 'mm/s', expression: `avg([${c}.VibRMS], 15)` }],
@@ -144,10 +172,7 @@ export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefin
       for (const [short, [aLo, lLo, lHi, aHi, delay]] of Object.entries(LIMITS[dm.sim])) {
         const [t] = await tx<{ id: number }[]>`select id from tags where name = ${`${eq.code}.${short}`}`;
         if (!t) continue;
-        await tx`insert into tag_limits (tag_id, version, alert_lo, alert_hi, action_lo, action_hi, delay_s) values (${t.id}, 1, ${lLo}, ${lHi}, ${aLo}, ${aHi}, ${delay})
-          on conflict do nothing`;
-        await audit(tx, { actor: SEED, action: 'limits.seed', objectType: 'tag', objectId: t.id, new: { alertLo: lLo, alertHi: lHi, actionLo: aLo, actionHi: aHi, delayS: delay, signed: false },
-          reason: `${REASON}; NOT signed (demo only)` });
+        await seedSignedLimits(tx, t.id, `${eq.code}.${short}`, { alertLo: lLo, alertHi: lHi, actionLo: aLo, actionHi: aHi, delayS: delay });
       }
     });
     log(`demo: tags imported for ${eq.code}`);
@@ -167,9 +192,9 @@ async function demoHistoryAlarms(sql: Sql, log: (m: string) => void) {
   const [done] = await sql`select 1 from audit_log where action = 'demo.history_alarms' and new_value->>'pass' = ${String(HISTORY_ALARM_PASS)} limit 1`;
   if (done) return;
   const [h] = await sql<{ oldest: Date | null; limited: number }[]>`select (select min(bucket) from rollup_1h) as oldest,
-    (select count(*)::int from current_limits) as limited`;
+    (select count(*)::int from signed_limits) as limited`;
   if (!h?.oldest || h.limited === 0 || Date.now() - h.oldest.getTime() < 20 * 86400_000) return;
-  const tags = (await sql<{ tag_id: number }[]>`select tag_id from current_limits`).map((r) => r.tag_id);
+  const tags = (await sql<{ tag_id: number }[]>`select tag_id from signed_limits`).map((r) => r.tag_id);
   const opened = await runAlarms(sql, Date.now(), { tags, fromMs: h.oldest.getTime() });
   const acked = await sql`insert into alarm_acks (alarm_id, user_id, user_name, comment)
     select a.id, null, ${SEED.fullName}, 'Past excursion in the simulated history (demo seed)' from alarms a

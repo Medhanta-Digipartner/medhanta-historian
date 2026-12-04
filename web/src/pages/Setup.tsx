@@ -249,7 +249,7 @@ function Tags({ me }: { me: Me }) {
             <div className="muted">{ago(t.lastTs)}</div></td>
           <td className="small">{t.scanMs / 1000} s / {t.deadband ? `${t.deadband}${t.deadbandPct ? ' %' : ''}` : 'any change'}</td>
           <td className="small">{t.role || '-'}</td>
-          <td className="small">{t.limitVersion ? <>{lim(t.alertLo, t.alertHi) || '-'} / {lim(t.actionLo, t.actionHi) || '-'}<div className="muted">v{t.limitVersion}, {t.limitSignatureId ? 'signed' : <span className="v-alert">not signed (demo seed)</span>}{t.delayS ? `, delay ${t.delayS}s` : ''}</div></> : '-'}</td>
+          <td className="small">{t.limitVersion ? <>{lim(t.alertLo, t.alertHi) || '-'} / {lim(t.actionLo, t.actionHi) || '-'}<div className="muted">v{t.limitVersion}, {t.limitSignatureId ? 'signed' : <span className="v-alert">not signed, not used for alarms</span>}{t.delayS ? `, delay ${t.delayS}s` : ''}</div></> : '-'}</td>
           <td className="small">{t.rawDays} d</td>
           <td className="actions-cell">{can(me, 'historian.tag.edit') && <button onClick={() => setEditTag(t)}>Edit</button>}
             {can(me, 'historian.limit.sign') && t.dataType === 'number' && <button onClick={() => setLimTag(t)}>Limits</button>}
