@@ -9,6 +9,20 @@ import { Refusal, machineNames, type Master } from './master.js';
 export const ADMIN_LOGIN = 'admin|^root$|^system|^svc[._-]|^service[._-]';
 export const ADMIN_NAME = '\\madmin|\\msystem\\M';
 
+/** Active employees holding any Historian right, from the platform identity views (report.employee_v1 +
+ *  report.permission_grant_v1), without admin / system accounts. null when not linked or not readable. */
+export async function identityPeople(id: Sql | undefined, schema = 'report'): Promise<{ id: string; name: string }[] | null> {
+  if (!id) return null;
+  try {
+    return await id.unsafe<{ id: string; name: string }[]>(`select e.id::text, e.full_name as name from ${schema}.employee_v1 e
+      where e.active and e.login !~* $1 and e.full_name !~* $2
+        and exists (select from ${schema}.permission_grant_v1 g where g.employee_id = e.id and g.product = 'historian')
+      order by e.full_name`, [ADMIN_LOGIN, ADMIN_NAME]);
+  } catch {
+    return null;
+  }
+}
+
 // Predictive maintenance recommendations from the wear watches: WHAT (failure-mode library), BY WHEN (remaining life
 // minus a safety margin, moved earlier to a planned stop when one comes first), PRIORITY (status + days left), WHY
 // (the evidence) and the EFFECT if ignored (unplanned stop, estimated loss from the machine's own run rate).
@@ -147,7 +161,7 @@ export async function lastPartChange(sql: Sql | Tx, modelId: number): Promise<nu
   return e ? e.at.getTime() / 1000 : null;
 }
 
-export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master) {
+export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master, o: { identity?: Sql } = {}) {
   const actor = (u: { id: number; fullName: string }) => ({ id: u.id, fullName: u.fullName });
 
   app.get('/api/maintenance', { preHandler: requirePermission() }, async (req) => {
@@ -177,11 +191,11 @@ export function maintenanceRoutes(app: FastifyInstance, sql: Sql, master: Master
     });
   };
 
-  // People to pick for "who does it": the core users this app already knows (everyone who has signed in here), without
-  // admin / system accounts (they do not do maintenance work). The full list of people with a Historian right needs the
-  // identity product's published views (not read by the Historian yet).
+  // People to pick for "who does it". Linked to the platform identity (IDENTITY_DATABASE_URL): active employees with any
+  // Historian right. Not linked (or the link is off): the people this app already knows (everyone who has signed in
+  // here). Admin / system accounts are never offered (they do not do maintenance work).
   app.get('/api/people', { preHandler: requirePermission('historian.maintenance.plan') }, async () =>
-    sql`select id::int, full_name as name from users where username <> 'demo-seed'
+    (await identityPeople(o.identity)) ?? sql`select id::text, full_name as name from users where username <> 'demo-seed'
       and username !~* ${ADMIN_LOGIN} and full_name !~* ${ADMIN_NAME} order by full_name`);
 
   app.post<{ Params: { id: string } }>('/api/maintenance/:id/plan', { preHandler: requirePermission('historian.maintenance.plan') }, async (req, reply) => {

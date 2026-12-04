@@ -31,6 +31,8 @@ export interface AppOptions {
   webRoot?: string;
   cookieSecure?: boolean;
   displayTz?: string;
+  /** Platform identity (report.employee_v1, report.permission_grant_v1): people for maintenance "who". Optional. */
+  identity?: Sql;
 }
 
 export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
@@ -82,7 +84,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   assetRoutes(app, sql, master);
   alarmRoutes(app, sql, master);
   mlRoutes(app, sql, master, o.ml);
-  maintenanceRoutes(app, sql, master);
+  maintenanceRoutes(app, sql, master, { identity: o.identity });
 
   const root = o.webRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
   if (existsSync(path.join(root, 'index.html'))) {

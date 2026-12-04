@@ -37,7 +37,7 @@ export function RecBox({ rec, canPlan, onChange, compact }: { rec: Rec; canPlan:
   const [note, setNote] = useState('');
   const [part, setPart] = useState(true);
   const [err, setErr] = useState<string | null>(null);
-  const [people, setPeople] = useState<{ id: number; name: string }[]>([]);
+  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => { if (dlg === 'plan' && !people.length) get<typeof people>('/api/people').then(setPeople).catch(() => {}); }, [dlg]);
   const send = async (path: string, body: object) => {
     try { await post(`/api/maintenance/${rec.id}/${path}`, body); setDlg(null); onChange(); } catch (e) { setErr((e as Error).message); }

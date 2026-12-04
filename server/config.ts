@@ -20,6 +20,8 @@ const schema = z.object({
   ML_URL: optionalUrl,
   // Optional platform links (read through the providers' report views with this product's own login).
   TRUEBATCH_DATABASE_URL: optionalUrl,
+  // Platform identity (report.employee_v1 + permission_grant_v1): maintenance "who" = people with a Historian right.
+  IDENTITY_DATABASE_URL: optionalUrl,
   // Background jobs (rollups, alarms, calc tags, ML scoring). Off in tests that drive them by hand.
   JOBS: z.enum(['on', 'off']).default('on'),
 });
