@@ -9,8 +9,10 @@ CPU only: numpy, scipy, scikit-learn. No neural networks. Every result carries i
 | `mspc.py` | PCA-MSPC (Hotelling T², SPE with F / Jackson-Mudholkar limits, contributions) + Isolation Forest (trees as JSON) |
 | `pdm.py` | degradation trend, CUSUM onset, exponential/linear fit, RUL with block-bootstrap range, sensor check |
 | `golden.py` | golden batch: best batches, DTW alignment (Sakoe-Chiba band), median ± k robust sd bands, batch score |
-| `app.py` | stateless HTTP API (`/importance`, `/mspc/fit`, `/mspc/score`, `/pdm`, `/golden/fit`, `/golden/score`, `/health`) |
+| `soft.py` | soft sensor: PLS on batch running means -> lab result, held-out validation, conformal 90 % interval, T²/SPE applicability |
+| `app.py` | stateless HTTP API (`/importance`, `/mspc/fit`, `/mspc/score`, `/pdm`, `/golden/fit`, `/golden/score`, `/soft/fit`, `/soft/score`, `/health`) |
 | `validate.py` | honest scoring on simulated data with labelled faults → `VALIDATION.md` |
+| `validate_soft.py` | soft-sensor validation (simulated lab, `sim/lab.py`) → `VALIDATION.md` section 6 |
 
 Models are plain JSON (no pickles): the app stores them versioned and signed.
 

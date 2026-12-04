@@ -9,6 +9,7 @@ import { RecBox, type Rec } from '../components/Rec.js';
 import { TopTags } from './Ml.js';
 import { can } from '../App.js';
 import { QrLabel } from '../components/Qr.js';
+import { SoftPanel } from '../components/Soft.js';
 
 interface Live {
   machine: { id: number; itemId: string; code: string; name: string; type: string | null };
@@ -70,6 +71,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
             {l.connections.map((c) => <div key={c.name} className="small"><b>{c.name}</b> ({c.kind.toUpperCase()}): {c.state ?? 'not seen'} · last value {ago(c.lastValueAt)}
               {c.lastError && c.state !== 'connected' ? <div className="error small">{c.lastError}</div> : null}</div>)}
           </div>
+          <SoftPanel machineId={id} product={l.batch?.product} />
           {recs.length > 0 && <div className="card"><h2>Maintenance recommended</h2>
             {recs.map((r) => <RecBox key={r.id} rec={r} canPlan={can(me, 'historian.maintenance.plan')} onChange={() => void loadRecs()} compact />)}</div>}
           <div className="card">

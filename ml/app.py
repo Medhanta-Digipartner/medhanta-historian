@@ -12,7 +12,7 @@ import math
 import numpy as np
 from fastapi import Body, FastAPI, HTTPException
 
-from . import golden, importance, mspc, pdm, spc
+from . import golden, importance, mspc, pdm, soft, spc
 from .features import causal_baseline, matrix, resample, running_windows
 
 app = FastAPI(title="Historian ML worker", version="1.0")
@@ -339,6 +339,55 @@ def golden_score(b: dict = Body(...)):
         r = golden.score(model, prof, partial=bool(b.get("partial", end is None)), min_out_frac=float(b.get("min_out_frac", 0.10)))
     except ValueError as e:
         _fail(e)
+    return _clean(r)
+
+
+@app.post("/soft/fit")
+def soft_fit(b: dict = Body(...)):
+    """Soft sensor (C6): PLS on per-batch running means of the tags -> a lab result. batches = [{id, start, end, y}]
+    in time order; the data of all batches comes in one request (the worker cuts each batch out)."""
+    t, tags, run = _inputs(b)
+    names = [n for n in (b.get("names") or list(tags)) if n in tags]
+    if not names:
+        raise HTTPException(422, "no feature tags")
+    rows, ys, ids, minutes = [], [], [], []
+    for x in sorted(b.get("batches") or [], key=lambda x: x["start"]):
+        if x.get("y") is None:
+            continue
+        f, n = soft.batch_features(t, tags, run, float(x["start"]), float(x["end"]), names)
+        if n < soft.MIN_MINUTES:
+            continue
+        rows.append(f); ys.append(float(x["y"])); ids.append(str(x["id"])); minutes.append(n)
+    if not rows:
+        raise HTTPException(422, f"no batch has {soft.MIN_MINUTES} running minutes of data and a lab result")
+    try:
+        model = soft.fit(np.vstack(rows), ys, names, ids, b.get("spec"), float(b.get("holdout", 0.25)), float(b.get("alpha", 0.9)))
+    except ValueError as e:
+        _fail(e)
+    model["batch_minutes_median"] = float(np.median(minutes))
+    return _clean(model)
+
+
+@app.post("/soft/score")
+def soft_score(b: dict = Body(...)):
+    """Soft-sensor prediction for one batch (finished, or running: its minutes so far)."""
+    model = b.get("model") or {}
+    if model.get("kind") != "soft_sensor":
+        raise HTTPException(422, "model must come from /soft/fit")
+    t, tags, run = _inputs(b)
+    names = model["names"]
+    missing = [n for n in names if n not in tags]
+    if missing:
+        raise HTTPException(422, f"no data for {', '.join(missing)}")
+    end = float(b["end"]) if b.get("end") else float(t[-1]) + 1
+    f, n = soft.batch_features(t, tags, run, float(b["start"]), end, names)
+    if n < soft.MIN_MINUTES:
+        return {"pred": None, "minutes": n, "problem": f"less than {soft.MIN_MINUTES} running minutes so far"}
+    try:
+        r = soft.score(model, f)
+    except ValueError as e:
+        _fail(e)
+    r["minutes"] = n
     return _clean(r)
 
 

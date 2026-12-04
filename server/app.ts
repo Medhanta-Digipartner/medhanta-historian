@@ -23,6 +23,7 @@ import type { Links } from './links.js';
 import { contextRoutes } from './context.js';
 import { cpvRoutes } from './cpv.js';
 import { noteRoutes } from './notes.js';
+import { softRoutes } from './soft.js';
 
 export const VERSION = '0.1.0';
 
@@ -94,6 +95,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   contextRoutes(app, sql, master, o.links ?? {});
   cpvRoutes(app, sql, master, o.displayTz ?? 'Asia/Kolkata');
   noteRoutes(app, sql, master);
+  softRoutes(app, sql, master, o.ml, o.links ?? {});
 
   const root = o.webRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
   if (existsSync(path.join(root, 'index.html'))) {

@@ -3,6 +3,7 @@ import { get } from '../api.js';
 import { dur, when } from '../fmt.js';
 import { Chart, COLORS, type ChartSeries } from '../components/Chart.js';
 import type { Me } from '../App.js';
+import { SoftPanel } from '../components/Soft.js';
 
 interface BatchCtx { batch: Batch & { productName: string | null }; steps: { step: string; stepName: string; start: string; end: string | null }[]; links: string[];
   materials?: { lot_number: string; material_code: string; quantity: number | null; unit: string | null; step_name: string | null; step: string | null }[] | null;
@@ -28,6 +29,7 @@ function BatchContext({ id, onClose }: { id: number; onClose: () => void }) {
     {c.materials && c.materials.length > 0 && <><b className="small">Material lots (TrueBatch)</b><ul className="small">{c.materials.slice(0, 30).map((m, i) => <li key={i}>{m.material_code} lot <b>{m.lot_number}</b>
       {m.quantity != null ? ` · ${m.quantity} ${m.unit ?? ''}` : ''}{m.step_name || m.step ? ` · ${m.step_name || m.step}` : ''}</li>)}</ul></>}
     {!c.links.length && <p className="muted small">TrueBatch, Operations and LIMS are not linked: only the historian's own data is shown.</p>}
+    <SoftPanel batchId={id} />
   </div>;
 }
 

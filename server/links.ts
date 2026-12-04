@@ -132,3 +132,26 @@ export function releaseDecision(cs: Coa[], lot: string): 'approved' | 'rejected'
   if (mine.some((c) => /approv|pass|accept/i.test(c.decision ?? ''))) return 'approved';
   return 'none';
 }
+
+// ------------------------------------------------------------------------------------------------- C6 soft sensors
+export interface LabValue { lot: string; key: string; name: string; value: number; unit: string | null; limit_text: string | null; lo: number | null; hi: number | null; limit_of: string | null }
+
+/** LIMS: numeric results of these lots (a finished batch's lot number is its batch number). The key of a LIMS test is
+ *  its name (LIMS test keys are per template, e.g. "test-2"). Only tests whose name is `name`, when given. */
+export function limsValues(l: Links, lots: string[], name?: string) {
+  return readView(l.lims, 'result_v1', async (tx, v) => (lots.length ? tx.unsafe<LabValue[]>(`
+    select x->>'lot_number' as lot, coalesce(x->>'test_name', x->>'test_key') as key, coalesce(x->>'test_name', x->>'test_key') as name,
+      (x->>'value')::numeric::float8 as value, x->>'unit' as unit, x->>'limit_text' as limit_text, null::float8 as lo, null::float8 as hi, null::text as limit_of
+    from (select to_jsonb(r) as x from ${v} r where r.lot_number = any($1::text[])) q
+    where x->>'value' is not null and ($2::text is null or coalesce(x->>'test_name', x->>'test_key') = $2::text) limit 50000`, [lots, name ?? null]) : []));
+}
+
+/** TrueBatch: in-process readings of these batches (field key, e.g. "hardness"), with the master batch record limits. */
+export function tbValues(l: Links, batchNos: string[], field?: string) {
+  return readView(l.truebatch, 'reading_v1', async (tx, v) => (batchNos.length ? tx.unsafe<LabValue[]>(`
+    select x->>'batch_number' as lot, coalesce(x->>'field', x->>'parameter') as key, coalesce(x->>'parameter', x->>'field') as name,
+      (x->>'value')::numeric::float8 as value, x->>'unit' as unit, null::text as limit_text,
+      (x->>'low_limit')::numeric::float8 as lo, (x->>'high_limit')::numeric::float8 as hi, x->>'limit_of' as limit_of
+    from (select to_jsonb(r) as x from ${v} r where r.batch_number = any($1::text[])) q
+    where x->>'value' is not null and ($2::text is null or coalesce(x->>'field', x->>'parameter') = $2::text) limit 50000`, [batchNos, field ?? null]) : []));
+}

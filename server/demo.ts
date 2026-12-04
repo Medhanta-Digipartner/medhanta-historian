@@ -9,6 +9,7 @@ import { DETREND_DAYS_FOR, productGroups, storeModel } from './routes/ml.js';
 import { machineData, machineEvents, shortName } from './mldata.js';
 import { AHU_REGISTER_MAP } from '../shared/ahu-map.js';
 import type { Links } from './links.js';
+import { DEMO_LAB, demoLabResults } from './demolab.js';
 
 // The bundled collector ("plant-edge" service) and, on the DEMO installation only (HISTORIAN_DEMO=1, like TrueBatch's
 // TRUEBATCH_DEMO), the simulated plant set up the way an engineer would: three machines from master data, their
@@ -193,6 +194,7 @@ export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefin
   }
   await demoHistoryAlarms(sql, log);
   await demoCpp(sql, log);
+  await demoLab(sql, log);
   if (ml) await demoModels(sql, ml, log, links);
   return 'ok';
 }
@@ -256,7 +258,7 @@ async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void, link
     const sim = await simOf(sql, m.id);
     if (!sim) continue;
     const from = h.oldest, to = new Date();
-    if (['importance', 'mspc', 'pdm'].every((k) => have.has(k)) && (sim !== 'press' || have.has('golden'))) continue;
+    if (['importance', 'mspc', 'pdm'].every((k) => have.has(k)) && (sim !== 'press' || (have.has('golden') && have.has('soft')))) continue;
     try {
       if (!have.has('importance')) {
         const d = await machineData(sql, m.id, new Date(Date.now() - 30 * 86400_000), to, 300);
@@ -306,10 +308,68 @@ async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void, link
             selection: sel.record, seed: true }, body, userId: null });
         }
       }
-      await audit(sql, { actor: SEED, action: 'model.train', objectType: 'machine', objectId: m.id, reason: `${REASON}; models left for QA to approve` });
-      log(`demo: models trained for machine ${m.id}`);
+      if (sim === 'press' && !have.has('soft')) await demoSoft(sql, ml, m.id, log, links);
+      if (!(['importance', 'mspc', 'pdm'].every((k) => have.has(k)) && (sim !== 'press' || have.has('golden')))) {
+        await audit(sql, { actor: SEED, action: 'model.train', objectType: 'machine', objectId: m.id, reason: `${REASON}; models left for QA to approve` });
+        log(`demo: models trained for machine ${m.id}`);
+      }
     } catch (e) {
       log(`demo: models for machine ${m.id} not trained yet: ${(e as Error).message}`);
+    }
+  }
+}
+
+/** C6 DEMO ONLY: the simulated QC lab. Each finished press batch gets a hardness and a dissolution result 4 h after
+ *  its end (the lab takes time, so the newest batch shows a prediction before its result), from the batch's mean
+ *  running main compression force and the fixed simulated physics (server/demolab.ts = sim/lab.py). Marked DEMO. */
+export const DEMO_LAB_DELAY_H = 4;
+export async function demoLab(sql: Sql | Tx, log: (m: string) => void, now = Date.now()) {
+  const press = demoMachines().find((d) => d.sim === 'press');
+  if (!press) return 0;
+  const [force] = await sql<{ id: number; machine_id: number }[]>`select id, machine_id::int from tags where name = ${`${press.code}.MainForce`}`;
+  if (!force) return 0;
+  // only once the history is summarised (the mean force comes from the 1-minute summaries)
+  const [dirty] = await sql<{ n: number }[]>`select count(*)::int as n from rollup_dirty where hour < now() - interval '2 hours'`;
+  if ((dirty?.n ?? 0) > 0) return 0;
+  const products = [...DEMO_PRODUCTS, ...LEGACY_DEMO_PRODUCTS];
+  const todo = await sql<{ id: number; batch_no: string; product: string; force: number | null }[]>`
+    select b.id::int, b.batch_no, b.product, (select sum(r.avg * r.n) / nullif(sum(r.n), 0) from rollup_1m r
+        where r.tag_id = ${force.id} and r.bucket >= b.start_ts and r.bucket < b.end_ts and r.avg > 1) as force
+    from batches b where b.machine_id = ${force.machine_id} and b.end_ts is not null and b.end_ts < ${new Date(now - DEMO_LAB_DELAY_H * 3600_000)}
+      and b.product = any(${products}) and not exists (select from demo_lab_results d where d.batch_id = b.id) order by b.start_ts limit 500`;
+  let n = 0;
+  for (const b of todo) {
+    if (b.force == null || !(b.force > 1)) continue;
+    const recipe = Math.max(DEMO_PRODUCTS.indexOf(b.product), LEGACY_DEMO_PRODUCTS.indexOf(b.product)) % 2;
+    const res = demoLabResults(b.batch_no, recipe, b.force);
+    for (const key of ['hardness', 'dissolution'] as const) {
+      const [name, unit] = DEMO_LAB.TESTS[key]!;
+      await sql`insert into demo_lab_results (batch_id, test_key, test_name, value, unit, limit_text)
+        values (${b.id}, ${key}, ${`${name} (DEMO simulated lab)`}, ${res[key]}, ${unit}, ${DEMO_LAB.SPEC[key]![recipe]!}) on conflict do nothing`;
+    }
+    n++;
+  }
+  if (n) {
+    await audit(sql, { actor: SEED, action: 'demo.lab', objectType: 'batch', new: { batches: n, tests: ['hardness', 'dissolution'] }, reason: `${REASON}; simulated QC lab results (DEMO)` });
+    log(`demo: simulated lab results for ${n} batches (DEMO)`);
+  }
+  return n;
+}
+
+/** C6 DEMO: soft sensors for hardness and dissolution per product, left for QA to approve (like the other models). */
+let softTried = 0;
+async function demoSoft(sql: Sql, ml: MlClient, machineId: number, log: (m: string) => void, links: Links) {
+  if (Date.now() - softTried < 3600_000) return;       // at most one try an hour (until enough batches have results)
+  softTried = Date.now();
+  const { trainSoft } = await import('./soft.js');
+  const products = (await sql<{ product: string }[]>`select distinct b.product from batches b join demo_lab_results d on d.batch_id = b.id where b.machine_id = ${machineId}`).map((r) => r.product);
+  for (const product of products.sort()) {
+    for (const key of ['hardness', 'dissolution']) {
+      try {
+        await trainSoft(sql, ml, links, { machineId, product, source: 'demo', key, actor: SEED, seed: true });
+      } catch (e) {
+        log(`demo: soft sensor ${key} of ${product} not trained yet: ${(e as Error).message}`);
+      }
     }
   }
 }

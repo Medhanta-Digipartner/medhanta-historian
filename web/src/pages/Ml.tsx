@@ -6,10 +6,12 @@ import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
 import { kindOf } from '../kind.js';
 import { RecBox, type Rec } from '../components/Rec.js';
+import { SOFT_ADVISORY, SoftScatter, sourceText, type SoftSpec, type SoftValidation } from '../components/Soft.js';
 
 interface Model { id: number; machineId: number; kind: string; version: number; params: Record<string, unknown>; from: string | null; to: string | null; createdAt: string;
   createdBy: string | null; approvedBy: string | null; approvedAt: string | null; importance: { tags: { tag: string; tagId: number | null; score: number; reason: string;
-  parts: { alive: number; relation: number; model: number | null } }[]; model_auc: number | null; events: number; stops?: number; alarms?: number } | null }
+  parts: { alive: number; relation: number; model: number | null } }[]; model_auc: number | null; events: number; stops?: number; alarms?: number } | null;
+  soft?: { names: string[]; leftOut?: string[]; components: number; n: number; halfwidth: number; tags: { tag: string; vip: number | null; effectPerSd: number | null }[]; validation: SoftValidation } }
 interface Finding { id: number; machineId: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }
 const DAY = 86400_000;
 
@@ -36,6 +38,8 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
   const mspc = latest('mspc');
   const pdms = Object.values(Object.fromEntries(models.filter((m) => m.kind === 'pdm').sort((a, b) => a.version - b.version).map((m) => [String(m.params.tagId), m])));
   const goldens = Object.values(Object.fromEntries(models.filter((m) => m.kind === 'golden').sort((a, b) => a.version - b.version).map((m) => [String(m.params.product), m])));
+  const softs = Object.values(Object.fromEntries(models.filter((m) => m.kind === 'soft').sort((a, b) => a.version - b.version)
+    .map((m) => [`${String(m.params.product)}|${String(m.params.source)}|${String(m.params.key)}`, m])));
   const mtype = machines.find((m) => m.id === machine)?.type;
   const approveBtn = (m: Model) => m.approvedBy ? <span className="chip chip-ok">approved by {m.approvedBy}, {when(m.approvedAt)}</span>
     : <>{<span className="chip chip-warn">not approved: makes no findings yet</span>}{can(me, 'historian.model.approve') && <button className="primary" onClick={() => setSign(m)}>Approve (sign)</button>}</>;
@@ -87,9 +91,17 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
           {can(me, 'historian.model.train') && machine && <GoldenForm machine={machine} onDone={() => void reload()} />}
         </div>
       </>}
+      <h2 style={{ margin: '24px 0 10px' }}>Soft sensors (predicted lab results)</h2>
+      <p className="muted small">{SOFT_ADVISORY} A soft sensor learns a lab result (hardness, dissolution, assay, LOD ...) of a product's batches from the process tags, and predicts
+        it while the batch runs. It is tested on the newest 25 % of the batches, held out; only a model that passed can be approved, and only an approved one predicts.</p>
+      <div className="grid2">
+        {softs.map((m) => <SoftCard key={m.id} model={m} me={me} onSign={() => setSign(m)} />)}
+        {can(me, 'historian.model.train') && machine && <SoftForm machine={machine} onDone={() => void reload()} />}
+        {!softs.length && !can(me, 'historian.model.train') && <p className="muted">No soft sensor yet (an engineer trains one; QA approves it here).</p>}
+      </div>
       {closing && <CloseFinding finding={closing} onClose={() => setClosing(null)}
         onDone={(reason) => { setClosing(null); void run('close', () => post(`/api/findings/${closing.id}/close`, { reason })); }} />}
-      {sign && <SignDialog action="model.approve" payload={{ modelId: sign.id }} title={`Approve ${sign.kind} model v${sign.version} for use (findings start after approval)`} onClose={() => setSign(null)} />}
+      {sign && <SignDialog action="model.approve" payload={{ modelId: sign.id }} title={sign.kind === 'soft' ? `Approve soft sensor v${sign.version} (${String(sign.params.testName)} of ${String(sign.params.product)}) for use: predictions start after approval; ADVISORY, predicted, not a release result` : `Approve ${sign.kind} model v${sign.version} for use (findings start after approval)`} onClose={() => setSign(null)} />}
     </>
   );
 }
@@ -246,6 +258,64 @@ function GoldenForm({ machine, onDone }: { machine: number; onDone: () => void }
       <div><button className="primary" disabled={sel.length < 3 || busy} onClick={save}>{busy ? 'Building ...' : `Build from ${sel.length} batches`}</button></div>
     </div>
   );
+}
+
+function SoftCard({ model, me, onSign }: { model: Model; me: Me; onSign: () => void }) {
+  const p = model.params as { product: string; source: string; testName: string; unit: string; pairs: number; spec: SoftSpec | null; demo?: boolean };
+  const s = model.soft;
+  const v = s?.validation ?? {};
+  const pct = (x: number | undefined) => (x == null ? '-' : `${Math.round(x * 100)} %`);
+  const maxVip = Math.max(...(s?.tags ?? []).map((t) => t.vip ?? 0), 1e-9);
+  return <div className="card">
+    <div className="card-head"><h2>{p.testName} · {p.product} · v{model.version}</h2>{p.demo && <span className="chip chip-warn">DEMO</span>}</div>
+    <p className="small">Learnt from {p.pairs} batches with {sourceText(p.source, p.demo)}{p.spec ? `; spec ${p.spec.text} (${p.spec.ref})` : '; no spec found'}.
+      PLS, {s?.components ?? '-'} component(s), tags: {s?.names.join(', ')}.{s?.leftOut?.length ? ` Left out (set points, they do not move between batches): ${s.leftOut.join(', ')}.` : ''}</p>
+    <table className="register small"><tbody>
+      <tr><td>Held-out batches (newest 25 %)</td><td><b>{v.n_test ?? '-'}</b> <span className="muted">(fitted on {v.n_train ?? '-'})</span></td></tr>
+      <tr><td>Typical error (RMSE)</td><td><b>{num(v.rmse, p.unit)}</b> <span className="muted">(always predicting the average: {num(v.rmse_if_average)}; bias {num(v.bias)})</span></td></tr>
+      <tr><td>R² on held-out batches</td><td><b>{num(v.r2)}</b></td></tr>
+      <tr><td>Inside the 90 % interval (± {num(v.halfwidth)})</td><td><b>{pct(v.coverage)}</b></td></tr>
+      {v.spec_agree != null && <tr><td>In / out of spec call agrees with the lab</td><td><b>{pct(v.spec_agree)}</b>
+        <span className="muted"> · out of spec at the lab: {v.out_actual}, predicted out: {v.out_caught}; predicted out but in spec: {v.false_out}</span></td></tr>}
+    </tbody></table>
+    <b className="small">Held-out batches: predicted against the lab (band: 90 % interval)</b>
+    <SoftScatter v={v} unit={p.unit} spec={p.spec} />
+    <div>{(s?.tags ?? []).slice(0, 6).map((t) => <div key={t.tag} className="small"><b>{t.tag}</b> <span className="muted">{t.effectPerSd != null ? `${t.effectPerSd >= 0 ? '+' : ''}${num(t.effectPerSd)} per sd` : ''}</span>
+        <div className="bar-h"><i style={{ width: `${Math.round(((t.vip ?? 0) / maxVip) * 100)}%` }} /></div></div>)}
+        <span className="muted small">Bars: how much each tag matters (VIP). Per sd: how far one standard deviation of the tag moves the prediction.</span></div>
+    {v.passed === false ? <p><span className="chip chip-bad wrap">did not pass its held-out validation ({v.rule}): it cannot be approved</span></p>
+      : <div className="row inline-row">{model.approvedBy ? <span className="chip chip-ok">approved by {model.approvedBy}, {when(model.approvedAt)}</span>
+        : <><span className="chip chip-warn">not approved: predicts nothing yet</span>{can(me, 'historian.model.approve') && <button className="primary" onClick={onSign}>Approve (sign)</button>}</>}</div>}
+  </div>;
+}
+
+interface SoftTest { source: string; key: string; name: string; unit: string; pairs: number; limitText: string | null }
+function SoftForm({ machine, onDone }: { machine: number; onDone: () => void }) {
+  const [products, setProducts] = useState<string[]>([]);
+  const [product, setProduct] = useState('');
+  const [t, setT] = useState<{ tests: SoftTest[]; minPairs: number; batches: number; links: { lims: boolean; truebatch: boolean }; names: string[] } | null>(null);
+  const [pick, setPick] = useState<SoftTest | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { get<{ product: string; end: string | null }[]>(`/api/batches?machineId=${machine}&limit=300`).then((b) => {
+    const ps = [...new Set(b.filter((x) => x.end && x.product).map((x) => x.product))]; setProducts(ps); setProduct(ps[0] ?? ''); }); }, [machine]);
+  useEffect(() => { setT(null); setPick(null); if (product) get<NonNullable<typeof t>>(`/api/ml/soft/tests?machineId=${machine}&product=${encodeURIComponent(product)}`).then(setT).catch((e) => setErr(e.message)); }, [machine, product]);
+  const save = async () => {
+    if (!pick) return;
+    setBusy(true); setErr(null);
+    try { await post('/api/ml/soft/train', { machineId: machine, product, source: pick.source, key: pick.key }); onDone(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  return <div className="card"><h2>Make a soft sensor</h2>
+    <p className="muted small">Pick a product and a lab test that has results for its batches (read from {t?.links.lims ? 'LIMS' : ''}{t?.links.lims && t?.links.truebatch ? ' and ' : ''}{t?.links.truebatch ? 'TrueBatch' : ''}
+      {!t?.links.lims && !t?.links.truebatch ? 'LIMS / TrueBatch when linked' : ''}). Needs {t?.minPairs ?? 15} or more batches with a result. Tags used: {t?.names.join(', ') || '-'}.</p>
+    <div className="pill-row">{products.map((p) => <button key={p} className={p === product ? 'on' : ''} onClick={() => setProduct(p)}>{p}</button>)}</div>
+    {t && !t.tests.length && <p className="muted small">No lab results found for the {t.batches} finished batches of {product}.</p>}
+    <div className="tagpick" style={{ maxHeight: 200 }}>{(t?.tests ?? []).map((x) => <label key={x.source + x.key} className="check">
+      <input type="radio" name="softtest" checked={pick === x} disabled={x.pairs < (t?.minPairs ?? 15)} onChange={() => setPick(x)} />
+      {x.name}{x.unit ? ` (${x.unit})` : ''} <span className="muted small">{sourceText(x.source)} · {x.pairs} batches{x.limitText ? ` · spec ${x.limitText}` : ''}</span></label>)}</div>
+    {err && <p className="error small">{err}</p>}
+    <div><button className="primary" disabled={!pick || busy} onClick={save}>{busy ? 'Training and validating ...' : 'Train and validate'}</button></div>
+  </div>;
 }
 
 /** The tags that contributed most to an anomaly finding, as small bars (from the finding itself, no click needed). */

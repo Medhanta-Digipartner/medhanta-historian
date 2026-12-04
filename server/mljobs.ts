@@ -2,11 +2,13 @@ import type { Sql } from './db.js';
 import type { MlClient } from './ml.js';
 import { analyzePdm, scoreGolden, scoreMspc } from './routes/ml.js';
 import { closeWearFindings, recommend, type PdmResult } from './maintenance.js';
+import { runSoft } from './soft.js';
 
 // Scoring jobs: only APPROVED models (signed) make findings. A finding is a suggestion for a person, never an action.
 //   anomaly: every 5 min, last 6 h scored; an alarm episode becomes (or extends) an 'anomaly' finding with the
 //            tags that contributed most.
 //   pdm:     every hour; status warn/alarm becomes a 'pdm' finding with the remaining-life estimate.
+//   soft:    every 5 min the running batch's predicted lab result (server/soft.ts); out of spec = a 'soft' finding.
 //   golden:  when a batch ends (and every 15 min for the running batch) a deviation becomes a 'golden' finding.
 
 type Row = { id: number; machine_id: number; kind: string; version: number; params: Record<string, unknown>; body: Record<string, unknown>; approved_signature_id: number | null };
@@ -108,5 +110,6 @@ export function mlJobs(sql: Sql, ml: MlClient, _log: Log) {
     { name: 'ml.anomaly', everyMs: 2 * 60_000, run: () => runAnomaly(sql, ml) },
     { name: 'ml.pdm', everyMs: 10 * 60_000, run: () => runPdm(sql, ml) },
     { name: 'ml.golden', everyMs: 15 * 60_000, run: () => runGolden(sql, ml) },
+    { name: 'ml.soft', everyMs: 5 * 60_000, run: () => runSoft(sql, ml) },
   ];
 }

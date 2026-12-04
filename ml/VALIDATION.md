@@ -146,3 +146,48 @@ Example reasons (test set):
   longest a speeding-up wear can take): right after the filter passes 10 % the estimate is 2.6-4 days for about
   12 h (a slow rise then a faster one looks like speeding up), with the range up to the real 11 days.
 
+
+## 6. Soft sensors (predicted lab result from process tags), press, simulated lab
+
+Lab truth from sim/lab.py (DEMO physics: hardness follows the mean main compression force to the power 1.5 plus a
+3.5 % batch granule effect the press does not measure and 2 % lab error; dissolution falls 0.45 % per 1 % of
+extra hardness plus lot and lab noise). Features: running means of the 7 press process tags. PLS, components by
+blocked 5-fold CV. Interval = 90 % conformal half-width from CV errors.
+
+a. App check (what the model card shows): last 25 % of the tuning run held out.
+
+| Product | Test | Batches train/test | Comp. | RMSE | Bias | R² | Skill vs average | 90 % interval ± | Inside | Spec call agrees | Out-of-spec caught | False out | Passed |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| MET850 | hardness | 162/54 | 2 | 5.82 | -0.30 | 0.64 | 0.40 | 9.36 | 91 % | 89 % | 3/8 | 1 | yes |
+| MET850 | dissolution | 162/54 | 2 | 2.68 | -0.35 | 0.50 | 0.31 | 3.66 | 81 % | 98 % | 0/1 | 0 | yes |
+| PARA500 | hardness | 164/54 | 1 | 4.35 | +0.43 | 0.62 | 0.38 | 6.60 | 89 % | 87 % | 4/9 | 2 | yes |
+| PARA500 | dissolution | 164/54 | 1 | 2.52 | -0.44 | 0.54 | 0.33 | 3.89 | 87 % | 94 % | 0/3 | 0 | yes |
+
+b. Separate simulated run (90 days, other seeds), model fitted on all tuning batches; c. same run, real time.
+
+| Product | Test | Batches | RMSE | Bias | R² | Inside 90 % | Spec call agrees | Out-of-spec caught | False out | Caught / false when near counts | RMSE after 1 h / 2 h / 3 h | Inside after 1 h / 2 h / 3 h |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| MET850 | hardness | 162 | 5.74 | +0.80 | 0.64 | 90 % | 90 % | 5/18 | 3 | 17/18 / 52 | 6.51 / 6.49 / 6.43 | 88 % / 88 % / 88 % |
+| MET850 | dissolution | 162 | 2.46 | +0.01 | 0.44 | 91 % | 98 % | 0/4 | 0 | 3/4 / 17 | 2.55 / 2.55 / 2.54 | 88 % / 90 % / 90 % |
+| PARA500 | hardness | 163 | 3.92 | +0.41 | 0.71 | 93 % | 90 % | 10/25 | 1 | 24/25 / 60 | 5.19 / 4.41 / 4.14 | 90 % / 90 % / 91 % |
+| PARA500 | dissolution | 163 | 2.39 | -0.53 | 0.55 | 90 % | 97 % | 0/5 | 0 | 5/5 / 20 | 2.71 / 2.54 / 2.52 | 88 % / 88 % / 89 % |
+
+Run: `python -m ml.validate_soft --tune data/hist120 --test data/hist_test` (about 5 s). On a local copy of the demo
+installation (45 days of demo history, about 80 batches per product, the app's own fit): hardness R² 0.77 (MET850) and
+0.75 (PARA500), dissolution 0.70 (MET850) and 0.46 (PARA500, below 0.5: **did not pass, cannot be approved**).
+
+What this means and what it does not:
+- The relation in the simulated lab is simple and known (force -> hardness -> dissolution), so these numbers are an
+  upper bound. A real plant needs real paired history (LIMS / TrueBatch), and a model per product; drift (new
+  granule source, tooling) breaks a soft sensor: retrain under change control and approve again.
+- About a third of the batch-to-batch hardness spread is the granule, which the press does not measure: no model of
+  press tags can explain it. The interval says so (± 6.6 N for PARA500, ± 9.3 N for MET850).
+- The point prediction catches only 5-10 of 18-25 out-of-spec hardness batches; counting "the interval reaches a
+  spec limit" catches 17-24 of them but also flags 52-60 good ones. Dissolution is weaker (R² 0.44-0.55): it
+  follows the unmeasured granule twice (through hardness and the lot). That is why a prediction outside spec is an
+  early warning to test sooner, never a decision: the QC result decides (and nothing is published to other products).
+- A batch outside the training range (T² or SPE over its 99 % limit) gets "not reliable" and no alert.
+- Set points (turret speed, and the output that follows it) hardly move between batches of a product: they are left
+  out of the model (a tiny spread would give them huge weights), and the first 3 running minutes after a stop are
+  left out of the means (start-up ramp). Both were found on the live demo press, not in the simulated history.
+- Approval is refused below held-out R² 0.5 or below 75 % of held-out batches inside the 90 % interval.

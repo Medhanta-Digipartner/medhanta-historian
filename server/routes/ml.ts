@@ -10,6 +10,7 @@ import { signedActions } from './auth.js';
 import { lastPartChange } from '../maintenance.js';
 import type { Links } from '../links.js';
 import { releaseState } from '../context.js';
+import { softApproval, summaryOf } from '../soft.js';
 
 // ML in the app: train (engineer), approve with an e-signature (QA), then the scoring jobs use it (server/mljobs.ts).
 // Models are JSON in the models table, versioned; nothing is used for findings before approval.
@@ -61,9 +62,11 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
         m.created_at as "createdAt", u.full_name as "createdBy", m.approved_signature_id::int as "approvedSignatureId",
         s.signer_name as "approvedBy", s.signed_at as "approvedAt",
         case when m.kind = 'importance' then m.body else null end as "importance",
-        case when m.kind = 'mspc' then jsonb_build_object('names', m.body->'names', 'groups', (select jsonb_agg(k) from jsonb_object_keys(m.body->'models') k)) else null end as "summary"
+        case when m.kind = 'mspc' then jsonb_build_object('names', m.body->'names', 'groups', (select jsonb_agg(k) from jsonb_object_keys(m.body->'models') k)) else null end as "summary",
+        case when m.kind = 'soft' then m.body else null end as "softBody"
       from models m left join users u on u.id = m.created_by left join signatures s on s.id = m.approved_signature_id
-      where ${q.machineId ? sql`m.machine_id = ${q.machineId}` : sql`true`} order by m.machine_id, m.kind, m.version desc`;
+      where ${q.machineId ? sql`m.machine_id = ${q.machineId}` : sql`true`} order by m.machine_id, m.kind, m.version desc`
+      .then((rows) => rows.map(({ softBody, ...r }) => (softBody ? { ...r, soft: summaryOf(softBody as Record<string, unknown>) } : r)));
   });
 
   // ---------------------------------------------------------------- important tags
@@ -208,6 +211,10 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
       if (!m) throw new Refusal('Unknown model.');
       if (m.approved_signature_id) throw new Refusal('This model is already approved.');
       if (m.kind === 'importance') throw new Refusal('A tag ranking is information only; it needs no approval.');
+      // C6: a soft sensor is approved only after it passed its held-out validation, and the signature says it is advisory
+      const soft = m.kind === 'soft' ? softApproval(m) : null;
+      if (soft?.refuse) throw new Refusal(soft.refuse);
+      if (soft) return { objectId: String(m.id), content: { kind: m.kind, version: m.version, machineId: m.machine_id, params: m.params, body: m.body }, summary: soft.summary! };
       return { objectId: String(m.id), content: { kind: m.kind, version: m.version, machineId: m.machine_id, params: m.params, body: m.body },
         summary: m.kind === 'golden' ? `golden batch v${m.version} of ${String(m.params.product)} from batches ${((m.params.bestBatchNos ?? m.params.best) as unknown[]).join(', ')}${
           (m.params.selection as { note?: string } | undefined)?.note ? ` (${(m.params.selection as { note: string }).note})` : ''}`
