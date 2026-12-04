@@ -19,9 +19,13 @@ export function alarmRoutes(app: FastifyInstance, sql: Sql, _master: Master) {
         a.limit_value as "limit", a.limit_version as "limitVersion", a.start_ts as "start", a.end_ts as "end", a.worst,
         extract(epoch from coalesce(a.end_ts, now()) - a.start_ts)::int as "durationS",
         k.user_name as "ackBy", k.at as "ackAt", k.comment as "ackComment", k.signature_id::int as "ackSignatureId",
-        (l.tag_id is not null and l.signature_id is null) as "unsignedLimit"
+        (l.tag_id is not null and l.signature_id is null) as "unsignedLimit", bb.batch_no as "batchNo", bb.product as "batchProduct", ss.step as "batchStep"
       from alarms a join tags t on t.id = a.tag_id left join alarm_acks k on k.alarm_id = a.id
         left join tag_limits l on l.tag_id = a.tag_id and l.version = a.limit_version
+        left join lateral (select b.id, b.batch_no, b.product from batches b where b.machine_id = t.machine_id and b.start_ts <= a.start_ts and (b.end_ts is null or b.end_ts > a.start_ts)
+          order by (b.source = 'truebatch') desc, b.start_ts desc limit 1) bb on true
+        left join lateral (select coalesce(nullif(s.step_name, ''), s.step) as step from batch_steps s where s.batch_id = bb.id and s.start_ts <= a.start_ts
+          and (s.end_ts is null or s.end_ts > a.start_ts) order by s.start_ts desc limit 1) ss on true
       where ${q.state === 'open' ? sql`a.end_ts is null` : q.state === 'unacked' ? sql`(k.alarm_id is null or a.end_ts is null)` : sql`true`}
         and ${q.machineId ? sql`t.machine_id = ${q.machineId}` : sql`true`}
       order by a.start_ts desc limit ${q.limit}`;
@@ -68,8 +72,12 @@ export function alarmRoutes(app: FastifyInstance, sql: Sql, _master: Master) {
   app.get('/api/findings', { preHandler: requirePermission() }, async (req) => {
     const q = z.object({ machineId: z.coerce.number().int().optional(), open: z.enum(['true', 'false']).default('true') }).parse(req.query);
     return sql`select f.id::int, f.machine_id::int as "machineId", f.kind, f.model_id::int as "modelId", f.start_ts as "start", f.last_ts as "last",
-        f.severity, f.title, f.detail, f.target, f.closed_at as "closedAt"
-      from findings f where ${q.machineId ? sql`f.machine_id = ${q.machineId}` : sql`true`} and ${q.open === 'true' ? sql`f.closed_at is null` : sql`true`}
+        f.severity, f.title, f.detail, f.target, f.closed_at as "closedAt", bb.batch_no as "batchNo", ss.step as "batchStep"
+      from findings f left join lateral (select b.id, b.batch_no, b.product from batches b where b.machine_id = f.machine_id and b.start_ts <= f.start_ts and (b.end_ts is null or b.end_ts > f.start_ts)
+          order by (b.source = 'truebatch') desc, b.start_ts desc limit 1) bb on true
+        left join lateral (select coalesce(nullif(s.step_name, ''), s.step) as step from batch_steps s where s.batch_id = bb.id and s.start_ts <= f.start_ts
+          and (s.end_ts is null or s.end_ts > f.start_ts) order by s.start_ts desc limit 1) ss on true
+      where ${q.machineId ? sql`f.machine_id = ${q.machineId}` : sql`true`} and ${q.open === 'true' ? sql`f.closed_at is null` : sql`true`}
       order by f.last_ts desc limit 300`;
   });
   app.post<{ Params: { id: string } }>('/api/findings/:id/close', { preHandler: requirePermission('historian.alarm.ack') }, async (req, reply) => {

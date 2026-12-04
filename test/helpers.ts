@@ -6,6 +6,7 @@ import { buildApp } from '../server/app.js';
 import { ConnectionOff, type Equipment, type Master } from '../server/master.js';
 import type { Identity, SignOn } from '../server/signon.js';
 import type { MlClient } from '../server/ml.js';
+import type { Links } from '../server/links.js';
 
 export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://historian_owner:dev@localhost:5432/historian_test';
 
@@ -47,7 +48,7 @@ export function fakeSignOn(): SignOn {
 }
 
 /** A fresh schema per test file (files run in parallel). */
-export async function freshApp(ml?: MlClient): Promise<TestApp> {
+export async function freshApp(ml?: MlClient, links?: Links): Promise<TestApp> {
   const schema = `t_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   const owner = connect(TEST_DATABASE_URL, { searchPath: schema });
   await owner.unsafe(`create schema ${schema}`);
@@ -55,7 +56,7 @@ export async function freshApp(ml?: MlClient): Promise<TestApp> {
   await migrate(owner);
   const sql = connect(TEST_DATABASE_URL, { role: 'historian_app', searchPath: schema });
   const master = fakeMaster();
-  const app = await buildApp({ sql, signOn: fakeSignOn(), master, ml, webRoot: '/nonexistent', cookieSecure: false });
+  const app = await buildApp({ sql, signOn: fakeSignOn(), master, ml, webRoot: '/nonexistent', cookieSecure: false, links });
   return { app, owner, sql, master, close: async () => { await app.close(); await sql.end(); await owner.unsafe(`drop schema ${schema} cascade`); await owner.end(); } };
 }
 

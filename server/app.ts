@@ -19,6 +19,10 @@ import { alarmRoutes } from './routes/alarms.js';
 import { mlRoutes } from './routes/ml.js';
 import { maintenanceRoutes } from './maintenance.js';
 import type { MlClient } from './ml.js';
+import type { Links } from './links.js';
+import { contextRoutes } from './context.js';
+import { cpvRoutes } from './cpv.js';
+import { noteRoutes } from './notes.js';
 
 export const VERSION = '0.1.0';
 
@@ -33,6 +37,8 @@ export interface AppOptions {
   displayTz?: string;
   /** Platform identity (report.employee_v1, report.permission_grant_v1): people for maintenance "who". Optional. */
   identity?: Sql;
+  /** Platform links to other products' report views (TrueBatch, Operations, LIMS). Optional. */
+  links?: Links;
 }
 
 export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
@@ -83,8 +89,11 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   analyticsRoutes(app, sql);
   assetRoutes(app, sql, master);
   alarmRoutes(app, sql, master);
-  mlRoutes(app, sql, master, o.ml);
+  mlRoutes(app, sql, master, o.ml, o.links ?? {});
   maintenanceRoutes(app, sql, master, { identity: o.identity });
+  contextRoutes(app, sql, master, o.links ?? {});
+  cpvRoutes(app, sql, master, o.displayTz ?? 'Asia/Kolkata');
+  noteRoutes(app, sql, master);
 
   const root = o.webRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
   if (existsSync(path.join(root, 'index.html'))) {

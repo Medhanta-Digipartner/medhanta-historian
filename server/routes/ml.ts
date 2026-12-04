@@ -8,6 +8,8 @@ import { MlOff, type MlClient } from '../ml.js';
 import { machineData, machineEvents, machineTags, shortName } from '../mldata.js';
 import { signedActions } from './auth.js';
 import { lastPartChange } from '../maintenance.js';
+import type { Links } from '../links.js';
+import { releaseState } from '../context.js';
 
 // ML in the app: train (engineer), approve with an e-signature (QA), then the scoring jobs use it (server/mljobs.ts).
 // Models are JSON in the models table, versioned; nothing is used for findings before approval.
@@ -43,7 +45,7 @@ export async function machineType(sql: Sql, master: Master, machineId: number) {
   return m?.type ?? '';
 }
 
-export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: MlClient) {
+export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: MlClient, links: Links = {}) {
   const need = () => { if (!ml) throw new MlOff(); return ml; };
   const actor = (u: { id: number; fullName: string }) => ({ id: u.id, fullName: u.fullName });
 
@@ -151,19 +153,40 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
       names: z.array(z.string()).max(12).optional() }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'invalid', problems: ['Pick at least 3 best batches.'] });
     await requireActiveMachine(sql, master, b.data.machineId);
-    const bs = await sql<{ id: number; start: number; end: number; product: string }[]>`
-      select id::int, extract(epoch from start_ts)::float8 as start, extract(epoch from end_ts)::float8 as end, product from batches
+    const bs = await sql<{ id: number; start: number; end: number; product: string; batch_no: string }[]>`
+      select id::int, extract(epoch from start_ts)::float8 as start, extract(epoch from end_ts)::float8 as end, product, batch_no from batches
       where id = any(${b.data.best}) and machine_id = ${b.data.machineId} and end_ts is not null order by start_ts`;
     if (bs.length < 3) throw new Refusal('Pick at least 3 finished batches of this machine.');
     const products = [...new Set(bs.map((x) => x.product))];
     if (products.length > 1) throw new Refusal('Pick batches of one product (a golden batch is per product).');
+    // C3: with TrueBatch linked, a golden batch is made of QA-released batches (with an approved release CoA when LIMS
+    // is linked). Only when fewer than 3 such batches exist may an engineer pick others; the model says so.
+    const selection = await goldenSelection(sql, links, b.data.machineId, products[0]!, bs.map((x) => ({ id: x.id, batchNo: x.batch_no })));
+    if (selection.refuse) throw new Refusal(selection.refuse);
     const names = b.data.names ?? (await defaultGoldenNames(sql, b.data.machineId));
     const body = await goldenFitFor(sql, need(), b.data.machineId, bs, names);
     return sql.begin(async (tx) => {
-      const m = await storeModel(tx, { machineId: b.data.machineId, kind: 'golden', params: { product: products[0], best: bs.map((x) => x.id), names }, body, userId: req.user!.id });
-      await audit(tx, { actor: actor(req.user!), action: 'model.train', objectType: 'model', objectId: m.id, new: { kind: 'golden', product: products[0], best: bs.map((x) => x.id) } });
+      const m = await storeModel(tx, { machineId: b.data.machineId, kind: 'golden',
+        params: { product: products[0], best: bs.map((x) => x.id), bestBatchNos: bs.map((x) => x.batch_no), names, selection: selection.record }, body, userId: req.user!.id });
+      await audit(tx, { actor: actor(req.user!), action: 'model.train', objectType: 'model', objectId: m.id,
+        new: { kind: 'golden', product: products[0], best: bs.map((x) => x.batch_no), selection: selection.record } });
       return m;
     });
+  });
+
+  // C3: the finished batches of a product with their QA state (released in TrueBatch, release CoA in LIMS).
+  app.get('/api/ml/golden/candidates', { preHandler: requirePermission() }, async (req, reply) => {
+    const q = z.object({ machineId: z.coerce.number().int().positive(), product: z.string().max(80) }).safeParse(req.query);
+    if (!q.success) return reply.code(400).send({ error: 'invalid' });
+    const bs = await sql<{ id: number; batchNo: string; source: string; start: Date; end: Date }[]>`select id::int, batch_no as "batchNo", source, start_ts as "start", end_ts as "end"
+      from batches where machine_id = ${q.data.machineId} and product = ${q.data.product} and end_ts is not null order by start_ts desc limit 60`;
+    const rs = await releaseState(links, [...new Set(bs.map((x) => x.batchNo))]);
+    const rows = bs.map((x) => ({ ...x, qa: rs?.get(x.batchNo) ?? null }));
+    const eligible = rows.filter((x) => x.qa?.eligible).length;
+    return { linked: { truebatch: !!links.truebatch, lims: !!links.lims }, rows, eligible,
+      rule: !rs ? 'TrueBatch is not linked: pick the best batches yourself (good yield, good results).'
+        : eligible >= 3 ? `Only QA-released batches${links.lims ? ' with an approved release CoA' : ''} can be picked.`
+        : `Fewer than 3 QA-released batches${links.lims ? ' with an approved release CoA' : ''}: you may pick others; the golden batch will say so.` };
   });
 
   app.get<{ Params: { id: string; batch: string } }>('/api/ml/golden/:id/batch/:batch', { preHandler: requirePermission() }, async (req, reply) => {
@@ -186,7 +209,9 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
       if (m.approved_signature_id) throw new Refusal('This model is already approved.');
       if (m.kind === 'importance') throw new Refusal('A tag ranking is information only; it needs no approval.');
       return { objectId: String(m.id), content: { kind: m.kind, version: m.version, machineId: m.machine_id, params: m.params, body: m.body },
-        summary: `${m.kind} model v${m.version} for machine ${m.machine_id}` };
+        summary: m.kind === 'golden' ? `golden batch v${m.version} of ${String(m.params.product)} from batches ${((m.params.bestBatchNos ?? m.params.best) as unknown[]).join(', ')}${
+          (m.params.selection as { note?: string } | undefined)?.note ? ` (${(m.params.selection as { note: string }).note})` : ''}`
+          : `${m.kind} model v${m.version} for machine ${m.machine_id}` };
     },
     async apply(tx, _u, payload, signatureId) {
       const p = z.object({ modelId: z.number().int().positive() }).parse(payload);
@@ -197,6 +222,20 @@ export function mlRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: Ml
 }
 
 // ------------------------------------------------------------------------------------------------- shared helpers
+/** C3: checks a golden-batch pick against the QA state of the batches (see /api/ml/golden/candidates). */
+export async function goldenSelection(sql: Sql, links: Links, machineId: number, product: string, picked: { id: number; batchNo: string }[]) {
+  const all = (await sql<{ batch_no: string }[]>`select distinct batch_no from batches where machine_id = ${machineId} and product = ${product} and end_ts is not null`).map((r) => r.batch_no);
+  const rs = await releaseState(links, all);
+  if (!rs) return { refuse: null, record: { rule: 'engineer pick', note: 'TrueBatch not linked: engineer pick' } };
+  const eligible = all.filter((no) => rs.get(no)?.eligible);
+  const bad = picked.filter((p) => !rs.get(p.batchNo)?.eligible).map((p) => p.batchNo);
+  const what = links.lims ? 'QA-released with an approved release CoA' : 'QA-released';
+  if (eligible.length >= 3 && bad.length) return { refuse: `Pick only batches that are ${what}. Not: ${bad.join(', ')}.`, record: null };
+  return { refuse: null, record: bad.length
+    ? { rule: 'engineer pick', note: `only ${eligible.length} batch(es) ${what}; not ${what}: ${bad.join(', ')}`, notReleased: bad }
+    : { rule: 'qa-released', note: `all ${what}`, coa: !!links.lims } };
+}
+
 /** Product per 5-min window for machines with batches (press): one MSPC model per product. */
 export async function productGroups(sql: Sql, machineId: number, t: number[]): Promise<string[] | null> {
   const bs = await sql<{ s: number; e: number | null; product: string }[]>`

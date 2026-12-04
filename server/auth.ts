@@ -15,6 +15,8 @@ export const PERMISSIONS = {
   'historian.model.approve': 'Approve ML models for use (e-signature)',
   'historian.maintenance.plan': 'Plan, close and dismiss predictive maintenance recommendations',
   'historian.audit.read': 'Read the audit trail',
+  'historian.cpv.read': 'See continued process verification (CPV) of in-process parameters',
+  'historian.cpv.approve': 'Approve CPV reports (e-signature)',
 } as const;
 export type Permission = keyof typeof PERMISSIONS;
 const CODES = Object.keys(PERMISSIONS) as Permission[];

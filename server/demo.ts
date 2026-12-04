@@ -8,6 +8,7 @@ import { parseRegisterMap } from '../shared/registers.js';
 import { DETREND_DAYS_FOR, productGroups, storeModel } from './routes/ml.js';
 import { machineData, machineEvents, shortName } from './mldata.js';
 import { AHU_REGISTER_MAP } from '../shared/ahu-map.js';
+import type { Links } from './links.js';
 
 // The bundled collector ("plant-edge" service) and, on the DEMO installation only (HISTORIAN_DEMO=1, like TrueBatch's
 // TRUEBATCH_DEMO), the simulated plant set up the way an engineer would: three machines from master data, their
@@ -128,7 +129,7 @@ const CALCS: Record<Sim, (c: string) => { name: string; expression: string; unit
 };
 
 /** One step of the demo set-up; safe to run again (each step checks what is already there). */
-export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefined, log: (m: string) => void) {
+export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefined, log: (m: string) => void, links: Links = {}) {
   const [col] = await sql<{ id: number }[]>`select id::int from collectors where name = ${EDGE_COLLECTOR}`;
   if (!col) return 'no bundled collector (HISTORIAN_EDGE_KEY not set)';
   const items = await master.equipment();
@@ -191,7 +192,8 @@ export async function demoSetup(sql: Sql, master: Master, ml: MlClient | undefin
     log(`demo: tags imported for ${eq.code}`);
   }
   await demoHistoryAlarms(sql, log);
-  if (ml) await demoModels(sql, ml, log);
+  await demoCpp(sql, log);
+  if (ml) await demoModels(sql, ml, log, links);
   return 'ok';
 }
 
@@ -216,8 +218,31 @@ async function demoHistoryAlarms(sql: Sql, log: (m: string) => void) {
   log(`demo: alarm engine ran over the history: ${opened} alarm changes, ${acked.length} old ones acknowledged by the demo seed`);
 }
 
+/** Phase 2 CPV: the press's in-process critical process parameters, marked once as an engineer would on Set-up.
+ *  Tablet weight maps to the batch record's "weights" field (TrueBatch reading_v1: its validated range per batch);
+ *  ejection force has no spec key, so its validated range is its signed historian action limit. The CPV job then keeps
+ *  one row per finished batch x CPP, and the deviation-note job raises notes from action excursions (both on their own). */
+const DEMO_CPP: Record<string, string | null> = { TabletWeight: 'weights', EjectionForce: null, MainForce: null };
+async function demoCpp(sql: Sql, log: (m: string) => void) {
+  const [done] = await sql`select 1 from audit_log where action = 'demo.cpp' limit 1`;
+  if (done) return;
+  const press = demoMachines().find((d) => d.sim === 'press');
+  if (!press) return;
+  const tags = await sql<{ id: number; name: string }[]>`select id::int, name from tags where name = any(${Object.keys(DEMO_CPP).map((k) => `${press.code}.${k}`)})`;
+  if (tags.length < Object.keys(DEMO_CPP).length) return;              // tags not imported yet
+  await sql.begin(async (tx) => {
+    for (const t of tags) {
+      const key = DEMO_CPP[shortName(t.name)] ?? null;
+      await tx`update tags set cpp = true, spec_test_key = ${key}, version = version + 1 where id = ${t.id}`;
+      await audit(tx, { actor: SEED, action: 'tag.update', objectType: 'tag', objectId: t.id, new: { cpp: true, specTestKey: key }, reason: `${REASON}; critical process parameter for CPV` });
+    }
+    await audit(tx, { actor: SEED, action: 'demo.cpp', objectType: 'tag', new: { tags: tags.map((t) => t.name) }, reason: REASON });
+  });
+  log(`demo: CPP tags marked (${tags.map((t) => t.name).join(', ')})`);
+}
+
 /** Once the simulated history is in and summarised: train the models (unapproved) so the ML screens show data. */
-async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void) {
+async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void, links: Links = {}) {
   // History summarised = no changed hour left older than 2 h (live data keeps marking the current hours).
   const [h] = await sql<{ oldest: Date | null; dirty: number }[]>`select (select min(bucket) from rollup_1h) as oldest,
     (select count(*)::int from rollup_dirty where hour < now() - interval '2 hours') as dirty`;
@@ -264,13 +289,21 @@ async function demoModels(sql: Sql, ml: MlClient, log: (m: string) => void) {
       }
       if (sim === 'press' && !have.has('golden')) {
         for (const product of (await sql<{ product: string }[]>`select distinct product from batches where machine_id = ${m.id} and product <> ''`).map((r) => r.product)) {
-          const bs = await sql<{ id: number; start: number; end: number }[]>`select id::int, extract(epoch from start_ts)::float8 as start, extract(epoch from end_ts)::float8 as end
-            from batches where machine_id = ${m.id} and product = ${product} and end_ts is not null order by start_ts limit 12`;
+          // C3: QA-released (and CoA-approved) batches when TrueBatch knows 3 or more of them, else the first 12 (an
+          // engineer pick, said so on the model and on its approval)
+          const all = await sql<{ id: number; start: number; end: number; batch_no: string }[]>`select id::int, extract(epoch from start_ts)::float8 as start,
+            extract(epoch from end_ts)::float8 as end, batch_no from batches where machine_id = ${m.id} and product = ${product} and end_ts is not null order by start_ts`;
+          const { goldenFitFor, goldenSelection } = await import('./routes/ml.js');
+          const { releaseState } = await import('./context.js');
+          const qa = await releaseState(links, all.map((b) => b.batch_no));
+          const released = all.filter((b) => qa?.get(b.batch_no)?.eligible);
+          const bs = (released.length >= 3 ? released : all).slice(0, 12);
           if (bs.length < 3) continue;
+          const sel = await goldenSelection(sql, links, m.id, product, bs.map((b) => ({ id: b.id, batchNo: b.batch_no })));
           const names = ['MainForce', 'TabletWeight', 'EjectionForce', 'TurretSpeed'];
-          const { goldenFitFor } = await import('./routes/ml.js');
           const body = await goldenFitFor(sql, ml, m.id, bs, names);
-          await storeModel(sql, { machineId: m.id, kind: 'golden', params: { product, best: bs.map((b) => b.id), names, seed: true }, body, userId: null });
+          await storeModel(sql, { machineId: m.id, kind: 'golden', params: { product, best: bs.map((b) => b.id), bestBatchNos: bs.map((b) => b.batch_no), names,
+            selection: sel.record, seed: true }, body, userId: null });
         }
       }
       await audit(sql, { actor: SEED, action: 'model.train', objectType: 'machine', objectId: m.id, reason: `${REASON}; models left for QA to approve` });

@@ -3,9 +3,10 @@ import { get, post } from '../api.js';
 import { dur, num, UNSIGNED_LIMIT, when } from '../fmt.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
+import { NotesCard } from '../components/Notes.js';
 
 interface Alarm { id: number; tagId: number; tag: string; unit: string; level: string; direction: string; limit: number; start: string; end: string | null; worst: number;
-  durationS: number; ackBy: string | null; ackAt: string | null; ackComment: string | null; ackSignatureId: number | null; unsignedLimit?: boolean }
+  durationS: number; batchNo?: string | null; batchProduct?: string | null; batchStep?: string | null; ackBy: string | null; ackAt: string | null; ackComment: string | null; ackSignatureId: number | null; unsignedLimit?: boolean }
 
 export function Alarms({ me }: { me: Me }) {
   const [state, setState] = useState<'unacked' | 'open' | 'all'>('unacked');
@@ -27,6 +28,7 @@ export function Alarms({ me }: { me: Me }) {
   return (
     <>
       <h1>Alarms and excursions</h1>
+      <NotesCard canDecide={can(me, 'historian.alarm.ack')} />
       <div className="subtabs">{(['unacked', 'open', 'all'] as const).map((s) =>
         <button key={s} className={state === s ? 'on' : ''} onClick={() => setState(s)}>{{ unacked: 'To acknowledge', open: 'Active now', all: 'All' }[s]}</button>)}</div>
       {err && <p className="error">{err}</p>}
@@ -36,7 +38,7 @@ export function Alarms({ me }: { me: Me }) {
       <div className="table-wrap"><table><thead><tr><th>Tag</th><th>Level</th><th>Started</th><th>Duration</th><th>Worst / limit</th><th>Acknowledged</th><th></th></tr></thead>
         <tbody>{rows.map((a) => (
           <tr key={a.id} className={a.level === 'action' && !a.end ? 'breakdown' : ''}>
-            <td><b>{a.tag}</b></td>
+            <td><b>{a.tag}</b>{a.batchNo && <div className="small muted">Batch {a.batchNo}{a.batchStep ? ` · ${a.batchStep}` : ''}</div>}</td>
             <td><span className={`chip ${a.level === 'action' ? 'chip-bad' : 'chip-warn'}`}>{a.level} {a.direction === 'hi' ? 'high' : 'low'}</span>{!a.end && <div className="small">active</div>}</td>
             <td className="nowrap">{when(a.start)}</td><td>{dur(a.durationS)}</td>
             <td>{num(a.worst, a.unit)} <span className="muted">/ {num(a.limit)}</span>{a.unsignedLimit && <div><span className="chip chip-warn wrap small">{UNSIGNED_LIMIT}</span></div>}</td>

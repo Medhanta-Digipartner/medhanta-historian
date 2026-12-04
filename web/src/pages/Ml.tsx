@@ -81,7 +81,8 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
         <h2 style={{ margin: '24px 0 10px' }}>Golden batch</h2>
         <div className="grid2">
           {goldens.map((m) => <div key={m.id} className="card"><h2>{String(m.params.product)} · v{m.version}</h2>
-            <p className="small">From {(m.params.best as number[]).length} best batches; tags {(m.params.names as string[]).join(', ')}.</p>
+            <p className="small">From {(m.params.best as number[]).length} batches{m.params.bestBatchNos ? ` (${(m.params.bestBatchNos as string[]).join(', ')})` : ''}; tags {(m.params.names as string[]).join(', ')}.
+              {(m.params.selection as { rule?: string; note?: string } | undefined)?.note ? <span className={`chip ${(m.params.selection as { rule: string }).rule === 'qa-released' ? 'chip-ok' : 'chip-warn'} wrap`}>{(m.params.selection as { note: string }).note}</span> : null}</p>
             <div className="row inline-row">{approveBtn(m)}<a className="button" href={`#/batches?machine=${machine}`}>Compare batches</a></div></div>)}
           {can(me, 'historian.model.train') && machine && <GoldenForm machine={machine} onDone={() => void reload()} />}
         </div>
@@ -213,25 +214,34 @@ function WatchForm({ machine, onDone }: { machine: number; onDone: () => void })
   );
 }
 
+interface Cand { id: number; batchNo: string; source: string; start: string; end: string; qa: { known: boolean; released: boolean; status: string | null; coa: string | null; eligible: boolean } | null }
 function GoldenForm({ machine, onDone }: { machine: number; onDone: () => void }) {
-  const [batches, setBatches] = useState<{ id: number; batchNo: string; product: string; end: string | null; start: string }[]>([]);
+  const [products, setProducts] = useState<string[]>([]);
   const [product, setProduct] = useState('');
+  const [c, setC] = useState<{ rows: Cand[]; eligible: number; rule: string } | null>(null);
   const [sel, setSel] = useState<number[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { get<typeof batches>(`/api/batches?machineId=${machine}&limit=300`).then((b) => { setBatches(b.filter((x) => x.end)); setProduct(b[0]?.product ?? ''); }); }, [machine]);
-  const products = [...new Set(batches.map((b) => b.product))];
-  const list = batches.filter((b) => b.product === product).slice(0, 60);
+  useEffect(() => { get<{ product: string; end: string | null }[]>(`/api/batches?machineId=${machine}&limit=300`).then((b) => {
+    const ps = [...new Set(b.filter((x) => x.end && x.product).map((x) => x.product))]; setProducts(ps); setProduct(ps[0] ?? ''); }); }, [machine]);
+  // C3: the candidates with their QA state; with 3 or more QA-released batches only those can be picked (pre-ticked)
+  useEffect(() => { setC(null); setSel([]); if (product) get<NonNullable<typeof c>>(`/api/ml/golden/candidates?machineId=${machine}&product=${encodeURIComponent(product)}`).then((x) => {
+    setC(x); if (x.eligible >= 3) setSel(x.rows.filter((r) => r.qa?.eligible).slice(0, 12).map((r) => r.id)); }); }, [machine, product]);
+  const strict = (c?.eligible ?? 0) >= 3;
   const save = async () => {
     setBusy(true); setErr(null);
     try { await post('/api/ml/golden/train', { machineId: machine, best: sel }); setSel([]); onDone(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
+  const qaText = (r: Cand) => !r.qa ? '' : !r.qa.known ? 'not in TrueBatch' : `${r.qa.released ? 'released' : r.qa.status ?? 'not released'}${r.qa.coa ? ` · CoA ${r.qa.coa}` : ''}`;
   return (
     <div className="card"><h2>Make a golden batch</h2>
-      <p className="muted small">Tick the best batches of one product (good yield, good test results). Their profiles are aligned and become the reference bands.</p>
-      <div className="pill-row">{products.map((p) => <button key={p} className={p === product ? 'on' : ''} onClick={() => { setProduct(p); setSel([]); }}>{p}</button>)}</div>
-      <div className="tagpick" style={{ maxHeight: 220 }}>{list.map((b) => <label key={b.id} className="check"><input type="checkbox" checked={sel.includes(b.id)}
-        onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id]))} />{b.batchNo} <span className="muted small">{when(b.start)}</span></label>)}</div>
+      <p className="muted small">The golden batch is made from QA-released batches with an approved release CoA (read from TrueBatch and LIMS). {c?.rule}
+        It is used for comparisons only after QA approves it with an e-signature.</p>
+      <div className="pill-row">{products.map((p) => <button key={p} className={p === product ? 'on' : ''} onClick={() => setProduct(p)}>{p}</button>)}</div>
+      <div className="tagpick" style={{ maxHeight: 220 }}>{(c?.rows ?? []).map((b) => <label key={b.id} className="check">
+        <input type="checkbox" checked={sel.includes(b.id)} disabled={strict && !b.qa?.eligible}
+          onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id]))} />{b.batchNo} <span className="muted small">{when(b.start)}</span>
+        {b.qa && <span className={`chip ${b.qa.eligible ? 'chip-ok' : 'chip-warn'} small`}>{qaText(b)}</span>}</label>)}</div>
       {err && <p className="error small">{err}</p>}
       <div><button className="primary" disabled={sel.length < 3 || busy} onClick={save}>{busy ? 'Building ...' : `Build from ${sel.length} batches`}</button></div>
     </div>

@@ -8,9 +8,10 @@ import { machineState } from './Overview.js';
 import { RecBox, type Rec } from '../components/Rec.js';
 import { TopTags } from './Ml.js';
 import { can } from '../App.js';
+import { QrLabel } from '../components/Qr.js';
 
 interface Live {
-  machine: { id: number; code: string; name: string; type: string | null };
+  machine: { id: number; itemId: string; code: string; name: string; type: string | null };
   tags: LiveTag[];
   batch: { id: number; batchNo: string; product: string; productText?: string; start: string } | null;
   findings: { id: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }[];
@@ -23,6 +24,10 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
   const [err, setErr] = useState<string | null>(null);
   const [imp, setImp] = useState<{ tag: string; reason: string; score: number }[]>([]);
   const [recs, setRecs] = useState<Rec[]>([]);
+  const [qr, setQr] = useState(false);
+  const [ctx, setCtx] = useState<{ steps: { stepName: string; step: string; end: string | null }[]; running?: { step_title: string | null; expected_finish_at: string | null } | null } | null>(null);
+  const batchId = l?.batch?.id;
+  useEffect(() => { setCtx(null); if (batchId) get<typeof ctx>(`/api/batches/${batchId}/context`).then(setCtx).catch(() => {}); }, [batchId]);
   const loadRecs = () => get<Rec[]>(`/api/maintenance?machineId=${id}`).then(setRecs).catch(() => {});
   useEffect(() => {
     const load = () => get<Live>(`/api/machines/${id}/live`).then((x) => { setL(x); setErr(null); }).catch((e) => setErr(e.message));
@@ -47,6 +52,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           <a className="button" href={`#/readings?machine=${id}`}>Readings table</a>
           <a className="button" href={`#/ml?machine=${id}`}>ML insights</a>
           <a className="button" href={`#/reports?machine=${id}`}>Report</a>
+          <button onClick={() => setQr(true)}>Label (QR)</button>
         </div>
       </div>
       <div className="split">
@@ -59,6 +65,8 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
             <h2>Now</h2>
             <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : 'chip-warn'}`}>{st}</span>
               {l.batch && <span className="chip chip-info wrap">Batch {l.batch.batchNo} · {l.batch.productText || l.batch.product} · {dur((Date.now() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
+            {(() => { const s = ctx?.steps.filter((x) => !x.end).pop(); return s || ctx?.running ? <div className="small">{s ? <>Step: <b>{s.stepName || s.step}</b></> : null}
+              {ctx?.running?.expected_finish_at ? ` · expected finish ${when(ctx.running.expected_finish_at)} (Operations)` : ''}</div> : null; })()}
             {l.connections.map((c) => <div key={c.name} className="small"><b>{c.name}</b> ({c.kind.toUpperCase()}): {c.state ?? 'not seen'} · last value {ago(c.lastValueAt)}
               {c.lastError && c.state !== 'connected' ? <div className="error small">{c.lastError}</div> : null}</div>)}
           </div>
@@ -82,6 +90,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           </div>}
         </div>
       </div>
+      {qr && <QrLabel itemId={l.machine.itemId} code={l.machine.code} name={l.machine.name} onClose={() => setQr(false)} />}
       <h2 style={{ margin: '22px 0 10px' }}>All tags</h2>
       <div className="tiles2">
         {numeric.map((t) => {

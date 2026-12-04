@@ -9,12 +9,14 @@ import { httpMlClient } from '../server/ml.js';
 import { mlJobs } from '../server/mljobs.js';
 import { demoSetup, ensureEdgeCollector } from '../server/demo.js';
 import { PERMISSIONS } from '../server/auth.js';
+import { runCpv } from '../server/cpv.js';
+import { runDeviationNotes, setPublicUrl } from '../server/notes.js';
 import type { Identity, SignOn } from '../server/signon.js';
 
 const ALL = Object.keys(PERMISSIONS);
 const people: Record<string, { sub: string; name: string; permissions: string[] }> = {
   'eng.demo': { sub: '22222222-0000-4000-8000-000000000001', name: 'Demo Engineer', permissions: ALL.filter((p) => !p.includes('approve') && !p.includes('limit.sign')) },
-  'qa.demo': { sub: '22222222-0000-4000-8000-000000000002', name: 'Demo QA', permissions: ['historian.data.read', 'historian.alarm.ack', 'historian.limit.sign', 'historian.model.approve', 'historian.audit.read'] },
+  'qa.demo': { sub: '22222222-0000-4000-8000-000000000002', name: 'Demo QA', permissions: ['historian.data.read', 'historian.alarm.ack', 'historian.limit.sign', 'historian.model.approve', 'historian.audit.read', 'historian.cpv.read', 'historian.cpv.approve'] },
   'op.demo': { sub: '22222222-0000-4000-8000-000000000003', name: 'Demo Operator', permissions: ['historian.data.read', 'historian.alarm.ack'] },
   'admin.dev': { sub: '22222222-0000-4000-8000-000000000004', name: 'Dev Admin', permissions: ALL },
 };
@@ -46,5 +48,8 @@ void randomUUID;
 await app.listen({ port: Number(env.PORT ?? 8131), host: '127.0.0.1' });
 console.log(`dev app on http://127.0.0.1:${env.PORT ?? 8131}`);
 await ensureEdgeCollector(sql, env.HISTORIAN_EDGE_KEY);
+await setPublicUrl(sql, `http://127.0.0.1:${env.PORT ?? 8131}`);
 const demo = env.HISTORIAN_DEMO === '1' ? [{ name: 'demo.setup', everyMs: 30_000, run: () => demoSetup(sql, sqlMaster(md), ml, (m) => console.log(m)) }] : [];
-if (env.JOBS !== 'off') startJobs(sql, (m, e) => console.error(m, e), [...(ml ? mlJobs(sql, ml, (m, e) => console.error(m, e)) : []), ...demo]);
+const phase23 = [{ name: 'cpv', everyMs: 60_000, run: () => runCpv(sql, {}, Date.now(), 500) },
+  { name: 'deviation-notes', everyMs: 30_000, run: () => runDeviationNotes(sql, sqlMaster(md)) }];
+if (env.JOBS !== 'off') startJobs(sql, (m, e) => console.error(m, e), [...phase23, ...(ml ? mlJobs(sql, ml, (m, e) => console.error(m, e)) : []), ...demo]);

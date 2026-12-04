@@ -12,9 +12,12 @@ import { Setup } from './pages/Setup.js';
 import { Audit } from './pages/Audit.js';
 import { Readings } from './pages/Readings.js';
 import { Maintenance } from './pages/Maintenance.js';
+import { Cpv } from './pages/Cpv.js';
+import { Snapshot } from './pages/Snapshot.js';
+import { Scan } from './pages/Scan.js';
 
 export interface Me { id: number; username: string; fullName: string; permissions: string[] }
-export const can = (me: Me, code: string) => me.permissions.includes(code);
+export const can = (me: Me, ...codes: string[]) => codes.some((c) => me.permissions.includes(c));
 
 export function useHash() {
   const [h, setH] = useState(window.location.hash);
@@ -25,7 +28,7 @@ export function useHash() {
 export const go = (path: string) => { window.location.hash = path; };
 
 const TABS: [string, string, string?][] = [
-  ['/', 'Plant'], ['/trends', 'Trends'], ['/analytics', 'Analytics'], ['/readings', 'Readings'], ['/alarms', 'Alarms'], ['/batches', 'Batches'], ['/ml', 'ML'], ['/maintenance', 'Maintenance'], ['/reports', 'Reports'],
+  ['/', 'Plant'], ['/trends', 'Trends'], ['/analytics', 'Analytics'], ['/readings', 'Readings'], ['/alarms', 'Alarms'], ['/batches', 'Batches'], ['/ml', 'ML'], ['/maintenance', 'Maintenance'], ['/cpv', 'CPV', 'historian.cpv.read|historian.cpv.approve'], ['/reports', 'Reports'],
   ['/setup', 'Set-up'], ['/audit', 'Audit', 'historian.audit.read'],
 ];
 
@@ -35,7 +38,13 @@ export function App() {
   const [menu, setMenu] = useState(false);
   const { path, params } = useHash();
   useEffect(() => setMenu(false), [path]);
-  useEffect(() => { get<Me>('/api/me').then(setMe).catch(() => {}); }, []);
+  useEffect(() => { get<Me>('/api/me').then((m) => {
+    setMe(m);
+    // back from sign-in: open the page the person came for (e.g. a machine label scanned on a phone)
+    const back = sessionStorage.getItem('historian.after-login');
+    sessionStorage.removeItem('historian.after-login');
+    if (back && back !== '#/' && (!window.location.hash || window.location.hash === '#/')) window.location.hash = back;
+  }).catch(() => {}); }, []);
   // back from an e-signature: show the outcome and return to where the person was
   useEffect(() => {
     const m = /signed=([A-Za-z0-9_-]+)/.exec(window.location.hash);
@@ -61,13 +70,16 @@ export function App() {
   else if (path === '/reports') page = <Reports params={params} />;
   else if (path === '/setup') page = <Setup me={me} />;
   else if (path === '/audit') page = <Audit />;
+  else if (path === '/cpv') page = <Cpv me={me} />;
+  else if (path.startsWith('/snapshot/')) page = <Snapshot id={Number(path.split('/')[2])} />;
+  else if (path.startsWith('/m/')) page = <Scan itemId={path.split('/')[2] ?? ''} />;
   else page = <Overview />;
   return (
     <>
       <header className="bar">
         <a className="brand" href="#/"><img src="/medhanta-mark.png" alt="" /><span><b>Medhanta Historian</b><small>Plant data + ML</small></span></a>
         <button className="menu-btn" aria-expanded={menu} onClick={() => setMenu(!menu)}>{menu ? 'Close' : 'Menu'}</button>
-        <nav className={menu ? 'open' : ''}>{TABS.filter(([, , p]) => !p || can(me, p)).map(([p, label]) =>
+        <nav className={menu ? 'open' : ''}>{TABS.filter(([, , p]) => !p || can(me, ...p.split('|'))).map(([p, label]) =>
           <a key={p} className={`tab ${top === p || (p === '/' && top === '/machine') ? 'on' : ''}`} href={`#${p}`}>{label}</a>)}</nav>
         <span className="who"><span className="who-name">{me.fullName}</span><button className="link" onClick={logout}>Sign out</button></span>
       </header>

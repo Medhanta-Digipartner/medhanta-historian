@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
 import { when, num } from '../fmt.js';
 import { Chart, COLORS, type ChartLine, type ChartRange, type ChartSeries } from '../components/Chart.js';
+import { BatchStrip } from '../components/BatchStrip.js';
 
 interface Tag { id: number; name: string; unit: string; machineId: number | null; dataType: string; kind: string; group: string; description: string }
 interface Trend { tags: { id: number; name: string; unit: string }[]; limits: { tagId: number; alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null }[];
@@ -95,6 +96,8 @@ export function Trends({ params }: { params: URLSearchParams }) {
           {err && <p className="error">{err}</p>}
           {!sel.length && <p className="muted">Pick tags on the right (up to 12) to compare them.</p>}
           {data && <Chart series={series} lines={lines} ranges={ranges} height={420} onZoom={(a, b) => { setLive(false); setRange([a, b]); }} />}
+          {data && <BatchStrip machines={machines.filter((m) => sel.some((id) => tags.find((x) => x.id === id)?.machineId === m.id))}
+            from={live ? Date.now() / 1000 - span : range[0]} to={live ? Date.now() / 1000 : range[1]} onPick={(a, b) => { setLive(false); setRange([a, b]); }} />}
           {data && <p className="muted small">{when(range[0] * 1000)} – {live ? 'now (live)' : when(range[1] * 1000)} · source: {[...new Set(data.series.map((s) => s.source))].join(', ')}
             {' '}(raw up to 6 h, 1-minute summaries up to 8 days, then 1-hour; the shaded band is min–max) · drag on the chart to zoom, double-click to reset.
             {data.alarms.length ? ` · ${data.alarms.length} alarm periods shaded.` : ''}</p>}
