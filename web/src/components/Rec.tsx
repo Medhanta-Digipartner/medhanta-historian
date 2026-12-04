@@ -32,7 +32,7 @@ export function why(e: Rec['evidence']) {
   return parts.join(' · ');
 }
 
-/** "Planned in LEAD: WO-26-0005 (by 23 Dec 2026, Imran Shaikh)"; a closed work order says so. */
+/** "Planned in LEAD: WO-26-0005 (by 23 Dec 2026, Tech One)"; a closed work order says so. */
 export function leadText(w: NonNullable<Rec['lead']>) {
   const more = [w.targetDate ? `by ${day(w.targetDate)}` : '', w.assignee ?? ''].filter(Boolean).join(', ');
   return `${w.status === 'closed' ? 'Done in LEAD' : 'Planned in LEAD'}: ${w.number}${more ? ` (${more})` : ''}`;

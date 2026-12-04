@@ -105,13 +105,13 @@ describe('R10-6 a recommendation planned in LEAD', () => {
       { status: 'warn', rul_days: 6, rul_range_days: [4, 9], onset: Date.now() / 1000 - 8 * 86400, threshold: 4.5, baseline: { median: 1.6 }, series: { t: [1], value: [4] } });
     let list = (await call(t.app, eng, 'GET', `/api/maintenance?machineId=${machineId}`)).json();
     expect(list[0]).toMatchObject({ id, lead: null });
-    await prov.unsafe(`insert into ${schema}.work_order_v1 values (5, 'WO-26-0005', 'open', '2026-12-23', 'Imran Shaikh', $1)`, [`historian:rec:${id}`]);
+    await prov.unsafe(`insert into ${schema}.work_order_v1 values (5, 'WO-26-0005', 'open', '2026-12-23', 'Tech One', $1)`, [`historian:rec:${id}`]);
     list = (await call(t.app, eng, 'GET', `/api/maintenance?machineId=${machineId}`)).json();
-    expect(list[0].lead).toEqual({ number: 'WO-26-0005', status: 'open', targetDate: '2026-12-23', assignee: 'Imran Shaikh' });
+    expect(list[0].lead).toEqual({ number: 'WO-26-0005', status: 'open', targetDate: '2026-12-23', assignee: 'Tech One' });
     const r = await call(t.app, eng, 'POST', `/api/maintenance/${id}/plan`, { date: '2026-12-20', assignee: 'Someone' });
     expect(r.statusCode).toBe(400);
     expect(r.json().problems[0]).toMatch(/Planned in LEAD already: work order WO-26-0005/);
-    expect(leadText(list[0].lead)).toBe('Planned in LEAD: WO-26-0005 (by 23 Dec 2026, Imran Shaikh)');
+    expect(leadText(list[0].lead)).toBe('Planned in LEAD: WO-26-0005 (by 23 Dec 2026, Tech One)');
     expect(leadText({ number: 'WO-26-0005', status: 'closed', targetDate: null, assignee: null })).toBe('Done in LEAD: WO-26-0005');
   });
 
