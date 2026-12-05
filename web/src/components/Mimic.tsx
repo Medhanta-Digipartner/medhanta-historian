@@ -2,7 +2,7 @@
 // Colours: green inside limits, amber past an alert limit, red past an action limit, grey when the value is bad or old.
 // Moving parts move with the real speed (turret, fan, pump shaft), and stop when the machine stops.
 import type { ReactNode } from 'react';
-import { num, tagValue, limitState } from '../fmt.js';
+import { num, tagValue, limitState, short, tagLabel } from '../fmt.js';
 import { kindOf } from '../kind.js';
 
 export interface LiveTag {
@@ -12,7 +12,6 @@ export interface LiveTag {
 }
 export type Values = Record<string, LiveTag>;
 
-const short = (n: string) => n.slice(n.indexOf('.') + 1);
 export const byShort = (tags: LiveTag[]): Values => Object.fromEntries(tags.map((t) => [short(t.name), t]));
 
 const STALE_CALC_S = 300;
@@ -37,7 +36,7 @@ function Val({ x, y, t, label, w = 118, onPick }: { x: number; y: number; t?: Li
       <text x={8} y={14} fontSize={10.5} fill="#666b73">{label}</text>
       <text x={8} y={32} fontSize={15} fontWeight={700} fill={FILL[s]}>{v}<tspan fontSize={10.5} fontWeight={500} fill="#666b73"> {t?.unit ?? ''}</tspan></text>
       {(s === 'action' || s === 'alert') && <circle cx={w - 10} cy={10} r={4} fill={FILL[s]} className="blink" />}
-      <title>{t ? `${t.name}${t.description ? ` - ${t.description}` : ''}${s === 'stale' ? ' (no new value)' : ''}` : label}</title>
+      <title>{t ? `${tagLabel(t.name)}${t.description ? ` - ${t.description}` : ''}${s === 'stale' ? ' (no new value)' : ''}` : label}</title>
     </g>
   );
 }

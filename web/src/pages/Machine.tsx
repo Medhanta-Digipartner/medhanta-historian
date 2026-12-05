@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { ago, dur, num, tagValue, when } from '../fmt.js';
+import { ago, dur, num, tagValue, when, short, tagLabel } from '../fmt.js';
 import { Spark } from '../components/Chart.js';
 import { Mimic, stateOf, type LiveTag } from '../components/Mimic.js';
 import type { Me } from '../App.js';
@@ -65,7 +65,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
         <div>
           <div className="card">
             <h2>Now</h2>
-            <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : 'chip-warn'}`}>{st}</span>
+            <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : st === 'no data' ? '' : 'chip-warn'}`}>{st}</span>
               {l.batch && <span className="chip chip-info wrap">Batch {l.batch.batchNo} · {l.batch.productText || l.batch.product} · {dur((serverNowMs() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
             {(() => { const s = ctx?.steps.filter((x) => !x.end).pop(); return s || ctx?.running ? <div className="small">{s ? <>Step: <b>{s.stepName || s.step}</b></> : null}
               {ctx?.running?.expected_finish_at ? ` · expected finish ${when(ctx.running.expected_finish_at)} (Operations)` : ''}</div> : null; })()}
@@ -79,7 +79,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
             <h2>Active alarms</h2>
             {!l.alarms.length && <p className="muted small">None.</p>}
             {l.alarms.map((a) => <div key={a.id} className={`finding ${a.level === 'action' ? 'alarm' : 'warning'}`}>
-              <b>{a.tag}</b><span className="small">{a.level} {a.direction === 'hi' ? 'high' : 'low'}: worst {num(a.worst)} (limit {num(a.limit)}) since {when(a.start)}</span>
+              <b>{tagLabel(a.tag)}</b><span className="small">{a.level} {a.direction === 'hi' ? 'high' : 'low'}: worst {num(a.worst)} (limit {num(a.limit)}) since {when(a.start)}</span>
               {!a.acked && <a className="small" href="#/alarms">Acknowledge</a>}</div>)}
           </div>
           <div className="card">
@@ -89,7 +89,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           </div>
           {imp.length > 0 && <div className="card">
             <h2>Tags that matter here</h2>
-            {imp.slice(0, 6).map((t) => <div key={t.tag} className="small"><b>{t.tag}</b><div className="bar-h"><i style={{ width: `${Math.round(t.score * 100)}%` }} /></div><span className="muted">{t.reason}</span></div>)}
+            {imp.slice(0, 6).map((t) => <div key={t.tag} className="small"><b>{tagLabel(t.tag)}</b><div className="bar-h"><i style={{ width: `${Math.round(t.score * 100)}%` }} /></div><span className="muted">{t.reason}</span></div>)}
           </div>}
         </div>
       </div>
@@ -100,7 +100,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           const s = stateOf(t);
           return (
             <div key={t.id} className={`ltile ${s}`} onClick={() => openTrend(t)} title={t.description}>
-              <span className="nm">{t.name.slice(t.name.indexOf('.') + 1)}{t.kind === 'calc' ? ' (calc)' : ''}</span>
+              <span className="nm">{short(t.name)}{t.kind === 'calc' ? ' (calc)' : ''}</span>
               <span className={`val v-${s}`}>{t.text != null && t.value == null ? t.text || '-' : tagValue(t)} <span className="muted small">{t.dataType === 'bool' ? '' : t.unit}</span></span>
               <Spark points={t.spark} color={s === 'action' ? '#c0352b' : s === 'alert' ? '#b7791f' : '#e8500f'} w={160} />
               <span className="muted" style={{ fontSize: '.72rem' }}>{t.quality === 2 ? 'bad quality' : t.quality === 1 ? 'uncertain' : `last change ${dur(t.ageS)} ago`}</span>

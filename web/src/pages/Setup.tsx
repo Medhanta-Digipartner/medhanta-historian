@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get, patch, post } from '../api.js';
-import { ago, num, when } from '../fmt.js';
+import { ago, num, when, tagLabel } from '../fmt.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
 
@@ -242,7 +242,7 @@ function Tags({ me }: { me: Me }) {
       <input className="search" placeholder="Filter tags" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <div className="table-wrap"><table className="register"><thead><tr><th>Tag</th><th>Machine</th><th>Last value</th><th>Scan / deadband</th><th>Role</th><th>Limits (alert / action)</th><th>Raw kept</th><th></th></tr></thead><tbody>
         {shown.map((t) => <tr key={t.id} className={t.active ? '' : 'superseded'}>
-          <td><b>{t.name}</b>{t.kind === 'calc' && <span className="chip chip-info" style={{ marginLeft: 6 }}>calc</span>}<div className="muted small">{t.description} {t.unit && `(${t.unit})`}</div>
+          <td><b>{tagLabel(t.name)}</b>{t.kind === 'calc' && <span className="chip chip-info" style={{ marginLeft: 6 }}>calc</span>}<div className="muted small">{t.description} {t.unit && `(${t.unit})`}</div>
             <div className="mono muted">{t.kind === 'calc' ? t.expression : t.sourceRef}</div></td>
           <td className="nowrap">{machines.find((m) => m.id === t.machineId)?.code ?? '-'}</td>
           <td className="small">{t.lastText ?? num(t.lastValue)} {t.lastQuality === 2 ? <span className="chip chip-bad">bad</span> : t.lastQuality === 1 ? <span className="chip chip-warn">uncertain</span> : null}
@@ -271,7 +271,7 @@ function EditTag({ tag, machines, onClose, onDone }: { tag: Tag; machines: Machi
     try { await patch(`/api/tags/${tag.id}`, { ...rest, ...(tag.kind === 'calc' ? { expression } : {}) }); onDone(); } catch (e) { setErr((e as Error).message); }
   };
   return <div className="overlay" onClick={onClose}><div className="card dialog wide" onClick={(e) => e.stopPropagation()}>
-    <h2>{tag.name}</h2>
+    <h2>{tagLabel(tag.name)}</h2>
     <div className="grid2"><label>Description<input value={f.description} onChange={(e) => set('description', e.target.value)} /></label>
       <label>Unit<input value={f.unit} onChange={(e) => set('unit', e.target.value)} /></label>
       <label>Machine<select value={f.machineId ?? ''} onChange={(e) => set('machineId', e.target.value ? Number(e.target.value) : null)}><option value="">none</option>{machines.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}</select></label>
@@ -296,9 +296,9 @@ function Limits({ tag, onClose }: { tag: Tag; onClose: () => void }) {
   const n = (s: string) => (s.trim() === '' ? null : Number(s));
   const payload = { tagId: tag.id, alertLo: n(f.alertLo), alertHi: n(f.alertHi), actionLo: n(f.actionLo), actionHi: n(f.actionHi), delayS: Number(f.delayS) || 0 };
   if (ready) return <SignDialog action="limits.set" payload={payload}
-    title={`Limits for ${tag.name}: action ${f.actionLo || '-'} .. ${f.actionHi || '-'}, alert ${f.alertLo || '-'} .. ${f.alertHi || '-'} ${tag.unit}, delay ${payload.delayS} s`} onClose={onClose} />;
+    title={`Limits for ${tagLabel(tag.name)}: action ${f.actionLo || '-'} .. ${f.actionHi || '-'}, alert ${f.alertLo || '-'} .. ${f.alertHi || '-'} ${tag.unit}, delay ${payload.delayS} s`} onClose={onClose} />;
   return <div className="overlay" onClick={onClose}><div className="card dialog" onClick={(e) => e.stopPropagation()}>
-    <h2>Limits: {tag.name}</h2>
+    <h2>Limits: {tagLabel(tag.name)}</h2>
     <p className="muted small">Alert limits sit inside action limits. A breach must last the delay before an alarm opens (no chatter). Each change is a new signed version.</p>
     <div className="grid2" style={{ gridTemplateColumns: '1fr 1fr' }}>
       {(['actionLo', 'alertLo', 'alertHi', 'actionHi'] as const).map((k) => <label key={k}>{({ actionLo: 'Action low', alertLo: 'Alert low', alertHi: 'Alert high', actionHi: 'Action high' })[k]}

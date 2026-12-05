@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { num, when } from '../fmt.js';
+import { num, when, tagLabel } from '../fmt.js';
 import { Chart, COLORS, type ChartLine } from '../components/Chart.js';
 
 // C2: the trend snapshot kept with a deviation note (the link Deviations shows the investigator).
@@ -37,7 +37,7 @@ export function Snapshot({ id }: { id: number }) {
     <div className="card">
       <h2>Trend snapshot</h2>
       {s.tags.length ? <Chart height={340} lines={lines} ranges={s.marks.map((m) => ({ from: m.start, to: m.end ?? m.start + 60, color: '#c0352b22' }))}
-        series={s.tags.map((t, i) => ({ label: t.name, t: t.t, v: t.v, color: COLORS[i % COLORS.length]!, unit: t.unit }))} />
+        series={s.tags.map((t, i) => ({ label: tagLabel(t.name), t: t.t, v: t.v, color: COLORS[i % COLORS.length]!, unit: t.unit }))} />
         : <p className="muted">No tags in the snapshot.</p>}
       <p className="muted small">1-minute means kept with the note when it was raised ({when(s.from * 1000)} – {when(s.to * 1000)}); the shaded band is the event.
         <a href={`#/trends?tags=${s.tags.map((t) => t.id).join(',')}&from=${Math.round(s.from)}&to=${Math.round(s.to)}`}> Open the live trend</a> (raw data, while it is kept).</p>

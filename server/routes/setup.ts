@@ -229,6 +229,7 @@ export function setupRoutes(app: FastifyInstance, sql: Sql, master: Master) {
       await requireActiveMachine(tx, master, machineId);
       let prefix = d.prefix;
       if (!prefix && machineId) prefix = (await machineNames(tx, master, [machineId])).get(machineId)?.code;
+      prefix = prefix?.replace(/[.:]+$/, '');                  // "EQ-01." + "Speed" is EQ-01.Speed, not EQ-01..Speed
       const made: { id: number; name: string }[] = [];
       for (const it of d.items) {
         const base = it.name.replace(/[^A-Za-z0-9_.:-]+/g, '_').replace(/^[^A-Za-z0-9]+/, '').slice(0, 60) || 'tag';

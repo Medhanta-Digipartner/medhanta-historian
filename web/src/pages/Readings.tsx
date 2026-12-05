@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { limitState, num, onOff, stateWord, when, whenSec } from '../fmt.js';
+import { limitState, num, onOff, short, stateWord, when, whenSec } from '../fmt.js';
 import { serverNow, serverNowMs } from '../clock.js';
 
 // Readings table (logsheet): rows = times (newest first), columns = tags. Interval raw = every stored value;
@@ -16,7 +16,6 @@ const PERIODS: [string, number][] = [['1 h', 3600], ['8 h', 8 * 3600], ['24 h', 
 const INTERVALS: [string, string][] = [['raw', 'Every value'], ['1m', '1 min'], ['15m', '15 min'], ['1h', '1 hour']];
 const local = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 16);   // datetime-local in plant time (IST)
 const fromLocal = (s: string) => new Date(new Date(`${s}:00Z`).getTime() - 5.5 * 3600_000);
-const short = (n: string) => n.slice(n.indexOf('.') + 1);
 
 export function Readings({ params }: { params: URLSearchParams }) {
   const [machines, setMachines] = useState<{ id: number; code: string; name: string }[]>([]);

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { dur, when } from '../fmt.js';
+import { dur, when, tagLabel } from '../fmt.js';
 import { Chart, COLORS, type ChartSeries } from '../components/Chart.js';
 import type { Me } from '../App.js';
 import { SoftPanel } from '../components/Soft.js';
@@ -22,7 +22,7 @@ function BatchContext({ id, onClose }: { id: number; onClose: () => void }) {
     <div className="card-head"><h2>Batch {b.batchNo}</h2><button onClick={onClose}>Close</button></div>
     <p className="small">{b.productName ? `${b.productName} (${b.product})` : b.product || 'no product'} · {when(b.start)} – {b.end ? when(b.end) : 'running'} ·
       {b.source === 'truebatch' ? <> from <b>{editionName(b.edition)}</b> (machine use)</> : " from the machine's batch-id tag"} · {c.alarms.n} alarm(s){c.alarms.action ? `, ${c.alarms.action} action` : ''}</p>
-    {c.release && <p className="small">{c.release.known ? <>{editionName(c.release.edition ?? b.edition)}: <b>{c.release.status ?? '-'}</b>{c.release.released ? ' (released)' : ' (not released)'}</> : 'Not in TrueBatch.'}
+    {c.release && <p className="small">{c.release.known ? <>{editionName(c.release.edition ?? b.edition)}: <b>{c.release.status ?? '-'}</b>{(c.release.status ?? '').trim().toLowerCase() === (c.release.released ? 'released' : 'not released') ? '' : c.release.released ? ' (released)' : ' (not released)'}</> : 'Not in TrueBatch.'}
       {c.release.coa != null && <> · release CoA: <b>{c.release.coa}</b></>}</p>}
     {c.running && <p className="small">Now (Operations): {c.running.stage_title} › {c.running.step_title}{c.running.expected_finish_at ? `, expected finish ${when(c.running.expected_finish_at)}` : ''}
       {c.running.expected_yield_percent != null ? `, expected yield ${c.running.expected_yield_percent} %` : ''}</p>}
@@ -90,7 +90,7 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
           {detail && <BatchContext id={detail} onClose={() => setDetail(null)} />}
           <div className="card">
             <div className="row" style={{ margin: 0 }}><h2 style={{ flex: 1 }}>Overlay</h2>
-              <select value={tag ?? ''} onChange={(e) => setTag(Number(e.target.value))}>{tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>
+              <select value={tag ?? ''} onChange={(e) => setTag(Number(e.target.value))}>{tags.map((t) => <option key={t.id} value={t.id}>{tagLabel(t.name)}</option>)}</select></div>
             {series.length ? <Chart series={series} xIsTime={false} height={340} /> : <p className="muted">Tick batches in the list to overlay them.</p>}
             <p className="muted small">Time from batch start (hours), 1-minute means{unit ? `, ${unit}` : ''}.</p>
           </div>

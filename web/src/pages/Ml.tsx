@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get, post } from '../api.js';
-import { days, num, when } from '../fmt.js';
+import { days, num, when, tagLabel } from '../fmt.js';
 import { Chart, type ChartSeries } from '../components/Chart.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
@@ -69,7 +69,7 @@ export function MlPage({ me, params }: { me: Me; params: URLSearchParams }) {
             <p className="muted small">Ranked {when(imp.createdAt)} from {imp.importance.stops != null ? `${imp.importance.stops} stops and ${imp.importance.alarms} alarms` : `${imp.importance.events} stops and alarms`} in the last 30 days. Score = alive (the signal moves) + relation to stops/alarms (mutual information)
               + tree-model importance{imp.importance.model_auc != null ? ` (model AUC ${imp.importance.model_auc.toFixed(2)})` : ''}.</p>
             {imp.importance.tags.map((t, i) => <div key={t.tag} style={{ marginBottom: 8 }}>
-              <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><b>{i + 1}. {t.tag}</b><span className="muted small">{t.score.toFixed(2)}</span></div>
+              <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}><b>{i + 1}. {tagLabel(t.tag)}</b><span className="muted small">{t.score.toFixed(2)}</span></div>
               <div className="bar-h"><i style={{ width: `${Math.round(t.score * 100)}%` }} /></div>
               <div className="small muted">{t.reason}</div></div>)}
           </>}
@@ -179,11 +179,11 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
   }, [model.id]);
   const p = model.params as { tag: string; threshold: number | null; thresholdRel: number | null; stat: string };
   const chip = { normal: 'chip-ok', watch: 'chip-info', warn: 'chip-warn', alarm: 'chip-bad', insufficient_data: '' }[r?.status ?? ''] ?? '';
-  const series: ChartSeries[] = r?.series ? [{ label: r.series_corrected ? `${p.tag} (corrected for product)` : p.tag, t: r.series.t, v: r.series.value, color: '#e8500f' },
+  const series: ChartSeries[] = r?.series ? [{ label: r.series_corrected ? `${tagLabel(p.tag)} (corrected for product)` : tagLabel(p.tag), t: r.series.t, v: r.series.value, color: '#e8500f' },
     ...(r.curve ? [{ label: 'trend + forecast', t: r.curve.t, v: r.curve.value, color: '#6b46c1', dash: true }] : [])] : [];
   return (
     <div className="card">
-      <div className="card-head"><h2>{p.tag}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
+      <div className="card-head"><h2>{tagLabel(p.tag)}{p.stat === 'cv' ? ' (scatter)' : ''}</h2>{r && <span className={`chip ${chip}`}>{r.status.replace('_', ' ')}</span>}</div>
       {!r && (!err || err === 'busy') && <p className="muted small">Calculating… the ML worker is busy; this card fills in by itself.</p>}
       {err && err !== 'busy' && <p className="error small">{err}</p>}
       {r && <p style={{ margin: 0 }}>{r.rul_days === 0 ? <b>At or past the failure threshold: plan the repair now.</b> : r.rul_days != null ? <>Remaining life about <b>{days(r.rul_days)}</b>{r.rul_range_days ? ` (likely ${days(r.rul_range_days[0])} – ${r.rul_range_days[1] == null ? 'longer' : days(r.rul_range_days[1])})` : ''}</>
@@ -193,7 +193,7 @@ function PdmCard({ model, approveBtn, rec, canPlan, onChange }: { model: Model; 
         {r.reset_at ? <span className="muted small"> · counted from the part change on {when(r.reset_at * 1000)}</span> : null}</p>}
       {rec && <RecBox rec={rec} canPlan={canPlan} onChange={onChange} />}
       {!rec && r && r.status !== 'normal' && !model.approvedBy && <p className="muted small">A maintenance recommendation appears here once the watch is approved.</p>}
-      {series.length > 0 && <Chart series={series} height={200} yLabel={p.tag} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
+      {series.length > 0 && <Chart series={series} height={200} yLabel={tagLabel(p.tag)} lines={r?.threshold != null ? [{ value: r.threshold, color: '#c0352b', label: `failure threshold ${num(r.threshold)}` }] : []} />}
       <div className="row" style={{ margin: 0 }}>{approveBtn(model)}<span className="muted small">threshold {p.threshold != null ? num(p.threshold) : `+${(p.thresholdRel ?? 0) * 100}% over normal`}</span></div>
     </div>
   );
@@ -219,7 +219,7 @@ function WatchForm({ machine, onDone }: { machine: number; onDone: () => void })
     <div className="card"><h2>Watch a tag for wear</h2>
       <p className="muted small">Pick a signal that rises as a part wears (vibration, current, filter dP, ejection force) and its failure threshold from engineering (a value, or a % rise like 60%).
         The trend and remaining life come from the data.</p>
-      <label>Tag<select value={tagId} onChange={(e) => setTagId(Number(e.target.value))}><option value="">Pick</option>{tags.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.unit})</option>)}</select></label>
+      <label>Tag<select value={tagId} onChange={(e) => setTagId(Number(e.target.value))}><option value="">Pick</option>{tags.map((t) => <option key={t.id} value={t.id}>{tagLabel(t.name)} ({t.unit})</option>)}</select></label>
       <label>Failure mode (what to recommend)<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="">guess from the tag</option>{modes.map((m) => <option key={m.key} value={m.key}>{m.name}</option>)}</select></label>
       <label>Failure threshold<input value={thr} onChange={(e) => setThr(e.target.value)} placeholder="e.g. 7.1 or 60%" /></label>
       {err && <p className="error small">{err}</p>}
@@ -282,7 +282,7 @@ function SoftCard({ model, me, onSign }: { model: Model; me: Me; onSign: () => v
     </tbody></table>
     <b className="small">Held-out batches: predicted against the lab (band: 90 % interval)</b>
     <SoftScatter v={v} unit={p.unit} spec={p.spec} />
-    <div>{(s?.tags ?? []).slice(0, 6).map((t) => <div key={t.tag} className="small"><b>{t.tag}</b> <span className="muted">{t.effectPerSd != null ? `${t.effectPerSd >= 0 ? '+' : ''}${num(t.effectPerSd)} per sd` : ''}</span>
+    <div>{(s?.tags ?? []).slice(0, 6).map((t) => <div key={t.tag} className="small"><b>{tagLabel(t.tag)}</b> <span className="muted">{t.effectPerSd != null ? `${t.effectPerSd >= 0 ? '+' : ''}${num(t.effectPerSd)} per sd` : ''}</span>
         <div className="bar-h"><i style={{ width: `${Math.round(((t.vip ?? 0) / maxVip) * 100)}%` }} /></div></div>)}
         <span className="muted small">Bars: how much each tag matters (VIP). Per sd: how far one standard deviation of the tag moves the prediction.</span></div>
     {v.passed === false ? <p><span className="chip chip-bad wrap">did not pass its held-out validation ({v.rule}): it cannot be approved</span></p>
@@ -325,5 +325,5 @@ export function TopTags({ detail }: { detail: Record<string, unknown> }) {
   const top = (detail?.top as { tag: string; c: number }[] | undefined) ?? [];
   if (!top.length) return null;
   const max = Math.max(...top.map((x) => x.c), 1e-9);
-  return <div className="toptags">{top.map((x) => <div key={x.tag} className="small"><span>{x.tag}</span><span className="bar-h"><i style={{ width: `${(x.c / max) * 100}%` }} /></span></div>)}</div>;
+  return <div className="toptags">{top.map((x) => <div key={x.tag} className="small"><span>{tagLabel(x.tag)}</span><span className="bar-h"><i style={{ width: `${(x.c / max) * 100}%` }} /></span></div>)}</div>;
 }

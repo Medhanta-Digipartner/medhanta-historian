@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { num, rangeText, when } from '../fmt.js';
+import { num, rangeText, when, tagLabel, short } from '../fmt.js';
 import { Chart, type ChartLine } from '../components/Chart.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
@@ -59,15 +59,15 @@ export function Cpv({ me }: { me: Me }) {
         <div className="table-wrap"><table className="register"><thead><tr><th>Product</th><th>Parameter</th><th>Batches</th><th>Out of range</th><th>Last batch</th></tr></thead><tbody>
           {o.rows.map((r) => <tr key={`${r.product}-${r.tagId}`} className={pick?.product === r.product && pick.tagId === r.tagId ? 'sel' : ''} style={{ cursor: 'pointer' }}
             onClick={() => setPick({ product: r.product, tagId: r.tagId })}>
-            <td className="small">{r.productName ? `${r.productName} (${r.product})` : r.product}</td><td><b>{r.tag.slice(r.tag.indexOf('.') + 1)}</b> <span className="muted small">{r.unit}</span></td>
+            <td className="small">{r.productName ? `${r.productName} (${r.product})` : r.product}</td><td><b>{short(r.tag)}</b> <span className="muted small">{r.unit}</span></td>
             <td>{r.batches}</td><td>{r.outOfRange ? <span className="chip chip-bad">{r.outOfRange}</span> : <span className="chip chip-ok">0</span>}{r.noRange ? <div className="muted small">{r.noRange} without range</div> : null}</td>
             <td className="small nowrap">{when(r.last)}</td></tr>)}
         </tbody></table></div>
-        <p className="muted small">CPP tags: {o.cpps.map((c) => `${c.name}${c.specKey ? ` (spec key ${c.specKey})` : ' (no spec key)'}`).join(', ') || 'none'}.</p>
+        <p className="muted small">CPP tags: {o.cpps.map((c) => `${tagLabel(c.name)}${c.specKey ? ` (spec key ${c.specKey})` : ' (no spec key)'}`).join(', ') || 'none'}.</p>
       </div>
       <div className="card">
         {tr ? <>
-          <h2>{tr.tag} · {pick && pname(pick.product)}</h2>
+          <h2>{tagLabel(tr.tag)} · {pick && pname(pick.product)}</h2>
           <Chart height={300} lines={lines} series={[{ label: 'batch mean', t: tr.rows.map((r) => new Date(r.end).getTime() / 1000), v: tr.rows.map((r) => r.avg), color: '#e8500f', unit: tr.unit,
             lo: tr.rows.map((r) => r.min), hi: tr.rows.map((r) => r.max) }]} />
           <p className="small">Validated range: <b>{rangeText(tr.valid.lo, tr.valid.hi, tr.unit)}</b> from the {SOURCE[tr.valid.source]}{tr.valid.ref ? ` (${tr.valid.ref})` : ''}.
@@ -90,7 +90,7 @@ export function Cpv({ me }: { me: Me }) {
         <label className="inline">To <input type="date" value={rp.to} onChange={(e) => setRp({ ...rp, to: e.target.value })} /></label>
       </div>
       {sum && <div className="table-wrap"><table className="register"><thead><tr><th>Parameter</th><th>Batches</th><th>Mean</th><th>Ppk</th><th>Validated range</th><th>Signals</th></tr></thead><tbody>
-        {sum.parameters.map((p) => <tr key={p.tagId}><td><b>{p.tag}</b></td><td>{p.batches}</td><td>{num(p.mean, p.unit)}</td><td>{p.ppk ?? '-'}</td>
+        {sum.parameters.map((p) => <tr key={p.tagId}><td><b>{tagLabel(p.tag)}</b></td><td>{p.batches}</td><td>{num(p.mean, p.unit)}</td><td>{p.ppk ?? '-'}</td>
           <td className="small">{rangeText(p.valid.lo, p.valid.hi, p.unit)} ({SOURCE[p.valid.source]})</td><td className="small">{p.signals.join(' ') || 'none'}</td></tr>)}
         {!sum.parameters.length && <tr><td colSpan={6} className="muted">No CPP batches of this product in the period.</td></tr>}</tbody></table></div>}
       {can(me, 'historian.cpv.approve') && sum && sum.parameters.length > 0 && <>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get, post } from '../api.js';
-import { dur, num, UNSIGNED_LIMIT, when } from '../fmt.js';
+import { dur, num, UNSIGNED_LIMIT, when, tagLabel } from '../fmt.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
 import { NotesCard } from '../components/Notes.js';
@@ -39,7 +39,7 @@ export function Alarms({ me }: { me: Me }) {
       <div className="table-wrap"><table><thead><tr><th>Tag</th><th>Level</th><th>Started</th><th>Duration</th><th>Worst / limit</th><th>Acknowledged</th><th></th></tr></thead>
         <tbody>{rows.map((a) => (
           <tr key={a.id} className={a.level === 'action' && !a.end ? 'breakdown' : ''}>
-            <td><b>{a.tag}</b>{a.batchNo && <div className="small muted">Batch {a.batchNo}{a.batchStep ? ` · ${a.batchStep}` : ''}</div>}</td>
+            <td><b>{tagLabel(a.tag)}</b>{a.batchNo && <div className="small muted">Batch {a.batchNo}{a.batchStep ? ` · ${a.batchStep}` : ''}</div>}</td>
             <td><span className={`chip ${a.level === 'action' ? 'chip-bad' : 'chip-warn'}`}>{a.level} {a.direction === 'hi' ? 'high' : 'low'}</span>{!a.end && <div className="small">active</div>}</td>
             <td className="nowrap">{when(a.start)}</td><td>{dur(a.durationS)}</td>
             <td>{num(a.worst, a.unit)} <span className="muted">/ {num(a.limit)}</span>{a.unsignedLimit && <div><span className="chip chip-warn wrap small">{UNSIGNED_LIMIT}</span></div>}</td>
@@ -50,7 +50,7 @@ export function Alarms({ me }: { me: Me }) {
           </tr>))}
           {!rows.length && <tr><td colSpan={7} className="muted">Nothing here.</td></tr>}</tbody></table></div>
       {ack && <div className="overlay" onClick={() => setAck(null)}><div className="card dialog" onClick={(e) => e.stopPropagation()}>
-        <h2>Acknowledge alarm</h2><p>{ack.tag}: {ack.level} {ack.direction === 'hi' ? 'high' : 'low'}, worst {num(ack.worst, ack.unit)}</p>
+        <h2>Acknowledge alarm</h2><p>{tagLabel(ack.tag)}: {ack.level} {ack.direction === 'hi' ? 'high' : 'low'}, worst {num(ack.worst, ack.unit)}</p>
         <label>Comment (what was seen or done)<textarea value={comment} onChange={(e) => setComment(e.target.value)} /></label>
         <div className="actions"><button onClick={() => setAck(null)}>Cancel</button><button className="primary" disabled={comment.trim().length < 3} onClick={doAck}>Acknowledge</button></div>
       </div></div>}
@@ -62,9 +62,9 @@ export function Alarms({ me }: { me: Me }) {
 function SignAck({ alarm, onClose }: { alarm: Alarm; onClose: () => void }) {
   const [comment, setComment] = useState('');
   const [ready, setReady] = useState(false);
-  if (ready) return <SignDialog action="alarm.ack" payload={{ alarmId: alarm.id, comment }} title={`Acknowledge action alarm ${alarm.tag} (worst ${num(alarm.worst, alarm.unit)}, limit ${num(alarm.limit)}): "${comment}"`} onClose={onClose} />;
+  if (ready) return <SignDialog action="alarm.ack" payload={{ alarmId: alarm.id, comment }} title={`Acknowledge action alarm ${tagLabel(alarm.tag)} (worst ${num(alarm.worst, alarm.unit)}, limit ${num(alarm.limit)}): "${comment}"`} onClose={onClose} />;
   return <div className="overlay" onClick={onClose}><div className="card dialog" onClick={(e) => e.stopPropagation()}>
-    <h2>Acknowledge action alarm</h2><p>{alarm.tag}: worst {num(alarm.worst, alarm.unit)} past the action limit {num(alarm.limit)}. If product may be affected, report it in DIVE.</p>
+    <h2>Acknowledge action alarm</h2><p>{tagLabel(alarm.tag)}: worst {num(alarm.worst, alarm.unit)} past the action limit {num(alarm.limit)}. If product may be affected, report it in DIVE.</p>
     <label>Comment (what was seen or done)<textarea value={comment} onChange={(e) => setComment(e.target.value)} /></label>
     <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={comment.trim().length < 3} onClick={() => setReady(true)}>Next: sign</button></div>
   </div></div>;

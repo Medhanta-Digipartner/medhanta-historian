@@ -15,12 +15,13 @@ const KEY: Record<string, string[]> = {
 };
 
 export function machineState(type: string | null, tags: LiveTag[], code = '') {
+  if (!tags.some((t) => t.value != null || t.text != null)) return 'no data';   // never a value: not "running"
   const v = byShort(tags);
   if (kindOf(type, code) === 'press' && v.State) return ({ 1: 'running', 2: 'fault', 3: 'changeover', 0: 'stopped' } as Record<number, string>)[v.State?.value ?? -1] ?? 'unknown';
   const run = tags.find((t) => t.role === 'run') ?? v.FanRunning;
   return run ? ((run.value ?? 0) >= 0.5 ? 'running' : 'stopped') : 'running';
 }
-const CHIP: Record<string, string> = { running: 'chip-ok', fault: 'chip-bad', changeover: 'chip-info', stopped: 'chip-warn', unknown: '' };
+const CHIP: Record<string, string> = { running: 'chip-ok', fault: 'chip-bad', changeover: 'chip-info', stopped: 'chip-warn', unknown: '', 'no data': '' };
 
 export function Overview() {
   const [machines, setMachines] = useState<Machine[]>([]);

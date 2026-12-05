@@ -68,6 +68,12 @@ describe('collector API and raw data', () => {
     expect(r.json().tags.map((x: { name: string }) => x.name)).toEqual(['PUMP-07.VibRMS', 'PUMP-07.Running']);
     tagId = r.json().tags[0].id;
   });
+  it('a prefix that ends in a dot gives one dot, not two (PUMP-07.Flow, never PUMP-07..Flow)', async () => {
+    const r = await call(t.app, eng, 'POST', '/api/tags/import', { connectionId: connId, prefix: 'PUMP-07.', items: [
+      { ref: 'Utilities/EDGE/PUMP-07/Flow', name: 'Flow', unit: 'm3/h' }] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().tags.map((x: { name: string }) => x.name)).toEqual(['PUMP-07.Flow']);
+  });
   it('refuses an unknown collector key', async () => {
     expect((await edge('GET', '/edge/v1/config', undefined, 'x'.repeat(32))).statusCode).toBe(401);
   });

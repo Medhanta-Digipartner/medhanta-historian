@@ -60,7 +60,11 @@ export function dur(s: number | null | undefined) {
 /** A time span given in days, as people say it: "8 h", "2.6 days". */
 export const days = (d: number | null | undefined) => (d == null ? '-' : d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${fmtNum(d, 1)} days`);
 export const ago = (d: string | null | undefined) => (d ? dur((serverNowMs() - new Date(d).getTime()) / 1000) + ' ago' : 'never');
-export const short = (name: string) => name.slice(name.indexOf('.') + 1);
+/** A tag name for people: "EQ-TPR-01.MainForce". Tags imported with a prefix that already ended in a dot are stored as
+ * "EQ-TPR-01..MainForce"; the stored name stays (expressions and links use it), only the shown name loses the double dot. */
+export const tagLabel = (name: string | null | undefined) => (name ?? '').replace(/\.{2,}/g, '.');
+/** The tag's own part without the machine code: "MainForce". */
+export const short = (name: string) => { const n = tagLabel(name); return n.slice(n.indexOf('.') + 1); };
 /** Limit state of a value: ok | alert | action | none */
 export function limitState(v: number | null | undefined, l: { alertLo?: number | null; alertHi?: number | null; actionLo?: number | null; actionHi?: number | null }) {
   if (v == null) return 'none';

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
-import { count, dur, num, stateWord, UNSIGNED_LIMIT, when } from '../fmt.js';
+import { count, dur, num, stateWord, UNSIGNED_LIMIT, when, tagLabel } from '../fmt.js';
 import { serverNowMs } from '../clock.js';
 
 interface Report { title: string; from: string; to: string; generatedAt: string; machine: { code: string; name: string } | null;
@@ -45,7 +45,7 @@ export function Reports({ params }: { params: URLSearchParams }) {
           time outside limits counts each value until the next one; only signed limits are used.</p>
         <div className="table-wrap"><table className="register"><thead><tr><th>Tag</th><th>Mean</th><th>Min</th><th>Max</th><th>SD</th><th>Values</th>
           <th>Limits (alert / action)</th><th>Outside alert</th><th>Outside action</th><th>Bad / no data</th></tr></thead><tbody>
-          {r.tags.map((t) => <tr key={t.tagId} className={t.actionS > 0 ? 'breakdown' : ''}><td><b>{t.name}</b> <span className="muted small">{t.unit}</span></td>
+          {r.tags.map((t) => <tr key={t.tagId} className={t.actionS > 0 ? 'breakdown' : ''}><td><b>{tagLabel(t.name)}</b> <span className="muted small">{t.unit}</span></td>
             {t.kind === 'counter' ? <td colSpan={4}>made in the {r.batch ? 'batch' : 'period'}: <b>{count(t.made)}</b> {t.unit}</td>
               : t.kind === 'state' ? <td colSpan={4} className="muted small">state (no mean): {t.min === t.max ? stateWord(t.min) : `${stateWord(t.min)} to ${stateWord(t.max)}`}</td>
               : <><td>{num(t.avg)}</td><td>{num(t.min)}</td><td>{num(t.max)}</td><td>{num(t.sd)}</td></>}<td>{count(t.n)}</td>
@@ -55,7 +55,7 @@ export function Reports({ params }: { params: URLSearchParams }) {
         </tbody></table></div>
         <h3>Alarms ({r.alarms.length})</h3>
         {r.alarms.length ? <table className="register"><thead><tr><th>Tag</th><th>Level</th><th>From</th><th>To</th><th>Worst / limit</th><th>Acknowledged</th></tr></thead><tbody>
-          {r.alarms.map((a) => <tr key={a.id}><td>{a.tag}</td><td>{a.level} {a.direction}</td><td className="nowrap">{when(a.start)}</td><td className="nowrap">{a.end ? when(a.end) : 'active'}</td>
+          {r.alarms.map((a) => <tr key={a.id}><td>{tagLabel(a.tag)}</td><td>{a.level} {a.direction}</td><td className="nowrap">{when(a.start)}</td><td className="nowrap">{a.end ? when(a.end) : 'active'}</td>
             <td>{num(a.worst)} / {num(a.limit)}{a.unsignedLimit && <div className="small v-alert">{UNSIGNED_LIMIT}</div>}</td><td className="small">{a.ackBy ? `${a.ackBy}: ${a.ackComment}` : 'not yet'}</td></tr>)}</tbody></table> : <p className="muted">None.</p>}
         <h3>ML findings ({r.findings.length})</h3>
         {r.findings.length ? <ul>{r.findings.map((f) => <li key={f.id}>{when(f.start)} · {f.kind} · {f.title}</li>)}</ul> : <p className="muted">None.</p>}

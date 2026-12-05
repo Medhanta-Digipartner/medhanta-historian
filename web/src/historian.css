@@ -116,7 +116,7 @@ select, input { max-width: 100%; }
 
 /* phase 2/3: batch strip under trends, selected row, inline labels */
 .batchstrip { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
-.batchstrip .chip { margin: 2px 4px 2px 0; cursor: pointer; border: 0; }
+.batchstrip .chip { margin: 2px 4px 2px 0; cursor: pointer; border: 0; white-space: normal; border-radius: 10px; text-align: left; max-width: 100%; }
 .register tr.sel td { background: #fff4ec; }
 label.inline { display: inline-flex; gap: 6px; align-items: center; }
 

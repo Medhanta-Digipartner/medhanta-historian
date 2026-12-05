@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { when, whenSec } from '../web/src/fmt.js';
+import { when, whenSec, tagLabel, short as tagShort } from '../web/src/fmt.js';
+import { machineState } from '../web/src/pages/Overview.js';
+import type { LiveTag } from '../web/src/components/Mimic.js';
 import { why } from '../web/src/components/Rec.js';
 import { remainingDays } from '../server/maintenance.js';
 import { csv, displayNum, gridStart, plantIso } from '../server/routes/query.js';
@@ -75,5 +77,22 @@ describe('resample grid and CSV', () => {
     const t = Date.parse('2026-12-01T11:15:00Z');
     expect(csv([{ name: 'EQ-AHU-01.FilterDP', points: [{ t: t / 1000, v: 209.618 }] }], [t], 'avg', 'Asia/Kolkata'))
       .toBe('time_plant,time_epoch,EQ-AHU-01.FilterDP (avg)\n2026-12-01T16:45:00+05:30,1796123700,209.6\n');
+  });
+});
+
+// January check J-7: tag names with one dot on every screen, and no "running" for a machine that never sent a value.
+describe('tag names and machine state as people read them', () => {
+  it('shows a stored "EQ-TPR-01..MainForce" as EQ-TPR-01.MainForce and its own part as MainForce', () => {
+    expect(tagLabel('EQ-TPR-01..MainForce')).toBe('EQ-TPR-01.MainForce');
+    expect(tagLabel('PUMP-07.Flow')).toBe('PUMP-07.Flow');
+    expect(tagShort('EQ-AFS-21..FillVolume')).toBe('FillVolume');
+    expect(tagShort('PUMP-07.Flow')).toBe('Flow');
+  });
+  it('says "no data" when no tag of the machine has a value, not "running"', () => {
+    const tag = (name: string, value: number | null, role = '') => ({ id: 1, name, unit: '', value, text: null, quality: null, ageS: null, scanMs: 1000,
+      alertLo: null, alertHi: null, actionLo: null, actionHi: null, alarm: null, role, kind: 'source', description: '', spark: [] }) as LiveTag;
+    expect(machineState('blender', [tag('EQ-BLD-01..Speed', null), tag('EQ-BLD-01..Running', null, 'run')], 'EQ-BLD-01')).toBe('no data');
+    expect(machineState('blender', [tag('EQ-BLD-01..Speed', 12), tag('EQ-BLD-01..Running', 1, 'run')], 'EQ-BLD-01')).toBe('running');
+    expect(machineState('press', [tag('EQ-TPR-01..State', 2)], 'EQ-TPR-01')).toBe('fault');
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { when, num } from '../fmt.js';
+import { when, num, tagLabel, short } from '../fmt.js';
 import { Chart, COLORS, type ChartLine, type ChartRange, type ChartSeries } from '../components/Chart.js';
 import { BatchStrip } from '../components/BatchStrip.js';
 import { serverNowMs } from '../clock.js';
@@ -52,7 +52,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
     data.series.forEach((s, i) => {
       const meta = data.tags.find((t) => t.id === s.tagId);
       const axis = units.length > 1 && meta && units.indexOf(meta.unit) > 0 ? 1 : 0;
-      series.push({ label: meta?.name ?? String(s.tagId), t: s.t, v: s.v, lo: s.lo, hi: s.hi, color: COLORS[i % COLORS.length]!, axis, unit: meta?.unit });
+      series.push({ label: meta ? tagLabel(meta.name) : String(s.tagId), t: s.t, v: s.v, lo: s.lo, hi: s.hi, color: COLORS[i % COLORS.length]!, axis, unit: meta?.unit });
       if (data.series.length <= 2) {
         const l = data.limits.find((x) => x.tagId === s.tagId);
         if (l) for (const [k, c, lab] of [['actionHi', '#c0352b', 'action hi'], ['actionLo', '#c0352b', 'action lo'], ['alertHi', '#b7791f', 'alert hi'], ['alertLo', '#b7791f', 'alert lo']] as const) {
@@ -80,7 +80,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
     a.download = 'trend.csv';
     a.click();
   };
-  const shown = tags.filter((t) => t.dataType !== 'text' && (!filter || t.name.toLowerCase().includes(filter.toLowerCase())));
+  const shown = tags.filter((t) => t.dataType !== 'text' && (!filter || tagLabel(t.name).toLowerCase().includes(filter.toLowerCase())));
   const span = range[1] - range[0];
   return (
     <>
@@ -106,9 +106,9 @@ export function Trends({ params }: { params: URLSearchParams }) {
             {data.series.map((s, i) => {
               const v = s.v.filter((x): x is number => x != null);
               const meta = data.tags.find((t) => t.id === s.tagId);
-              return <tr key={s.tagId}><td><span className="legend-dot" style={{ background: COLORS[i % COLORS.length] }} />{meta?.name}</td>
+              return <tr key={s.tagId}><td><span className="legend-dot" style={{ background: COLORS[i % COLORS.length] }} />{tagLabel(meta?.name)}</td>
                 <td>{num(v[v.length - 1], meta?.unit)}</td><td>{num(Math.min(...(s.lo?.filter((x): x is number => x != null) ?? v)))}</td>
-                <td>{num(Math.max(...(s.hi?.filter((x): x is number => x != null) ?? v)))}</td><td>{num(v.reduce((a, b) => a + b, 0) / (v.length || 1))}</td></tr>;
+                <td>{num(Math.max(...(s.hi?.filter((x): x is number => x != null) ?? v)))}</td><td>{num(v.length ? v.reduce((a, b) => a + b, 0) / v.length : null)}</td></tr>;
             })}</tbody></table>}
         </div>
         <div className="card">
@@ -119,7 +119,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
               const mt = shown.filter((t) => t.machineId === m.id);
               if (!mt.length) return null;
               return <div key={m.id}><b className="small">{m.code}</b>{mt.map((t) => <label key={t.id} className="check">
-                <input type="checkbox" checked={sel.includes(t.id)} onChange={() => toggle(t.id)} />{t.name.slice(t.name.indexOf('.') + 1)}
+                <input type="checkbox" checked={sel.includes(t.id)} onChange={() => toggle(t.id)} />{short(t.name)}
                 <span className="muted small">{t.unit}{t.kind === 'calc' ? ' · calc' : ''}</span></label>)}</div>;
             })}
           </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
-import { count, fmtNum, num, short, when, dur } from '../fmt.js';
+import { count, fmtNum, num, short, when, dur, tagLabel } from '../fmt.js';
 import { ruleBreakSummary } from '../../../shared/spc.js';
 import { Chart, COLORS, type ChartLine, type ChartSeries } from '../components/Chart.js';
 import { serverNowMs } from '../clock.js';
@@ -85,7 +85,7 @@ function Spc() {
       </div>
       <div className="card">
         <h2>SPC</h2>
-        <label>Tag<select value={tagId ?? ''} onChange={(e) => setTagId(Number(e.target.value))}>{tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+        <label>Tag<select value={tagId ?? ''} onChange={(e) => setTagId(Number(e.target.value))}>{tags.map((t) => <option key={t.id} value={t.id}>{tagLabel(t.name)}</option>)}</select></label>
         <label>Chart<select value={chart} onChange={(e) => setChart(e.target.value as 'imr')}>
           <option value="imr">Individuals (I-MR)</option><option value="xbar">Xbar-R (subgroups)</option><option value="cusum">CUSUM</option></select></label>
         {chart === 'xbar' && <label>Subgroup size<input type="number" min={2} max={10} value={n} onChange={(e) => setN(Number(e.target.value))} /></label>}
@@ -154,11 +154,11 @@ function AlarmPerf() {
           <Chart series={rateSeries} height={200} yLabel={`alarms per ${data.bucket === '1d' ? 'day' : data.bucket === '1h' ? 'hour' : '10 min'}`} yFrom0 />
           <h2>Bad actors (top tags)</h2>
           <table className="register"><thead><tr><th>Tag</th><th>Area</th><th>Count</th><th>Standing</th><th>Action</th></tr></thead><tbody>
-            {data.badActors.map((b) => <tr key={b.tagId}><td>{b.tag}</td><td className="muted small">{b.area ?? '-'}</td><td>{count(b.count)}</td><td>{dur(b.standingS)}</td><td>{count(b.actionN ?? 0)}</td></tr>)}
+            {data.badActors.map((b) => <tr key={b.tagId}><td>{tagLabel(b.tag)}</td><td className="muted small">{b.area ?? '-'}</td><td>{count(b.count)}</td><td>{dur(b.standingS)}</td><td>{count(b.actionN ?? 0)}</td></tr>)}
           </tbody></table>
           {!!data.stale.length && <><h2>Stale / standing alarms (open &gt; {data.staleHours} h, unacknowledged)</h2>
             <table className="register"><thead><tr><th>Tag</th><th>Level</th><th>Since</th><th>Age</th></tr></thead><tbody>
-              {data.stale.map((s) => <tr key={s.id}><td>{s.tag}</td><td>{s.level}</td><td className="muted small">{when(s.start)}</td><td>{dur(s.ageH * 3600)}</td></tr>)}
+              {data.stale.map((s) => <tr key={s.id}><td>{tagLabel(s.tag)}</td><td>{s.level}</td><td className="muted small">{when(s.start)}</td><td>{dur(s.ageH * 3600)}</td></tr>)}
             </tbody></table></>}
           {!!data.floods.length && <p className="small"><b>Floods:</b> {data.floods.slice(0, 5).map((f) => `${f.area ?? 'machine ' + f.machineId}: ${f.count} in a 10-min window`).join('; ')}</p>}
         </>}
@@ -210,7 +210,7 @@ function Resample() {
         <label>Aggregate<select value={agg} onChange={(e) => setAgg(e.target.value)}>{['avg', 'min', 'max', 'first', 'last', 'count', 'interpolated'].map((a) => <option key={a}>{a}</option>)}</select></label>
         <label>Source<select value={source} onChange={(e) => setSource(e.target.value)}>{['auto', 'raw', '1m', '1h'].map((a) => <option key={a}>{a}</option>)}</select></label>
         <div className="pill-row">{RANGES.map(([k, s]) => <button key={k} className={span === s ? 'on' : ''} onClick={() => setSpan(s)}>{k}</button>)}</div>
-        <div className="tagpick">{tags.map((t) => <label key={t.id} className="check"><input type="checkbox" checked={sel.includes(t.id)} onChange={() => toggle(t.id)} />{t.name} <span className="muted small">{t.unit}</span></label>)}</div>
+        <div className="tagpick">{tags.map((t) => <label key={t.id} className="check"><input type="checkbox" checked={sel.includes(t.id)} onChange={() => toggle(t.id)} />{tagLabel(t.name)} <span className="muted small">{t.unit}</span></label>)}</div>
         <div className="pill-row"><button className="primary" onClick={run} disabled={!sel.length}>Run</button>
           <a href={`/api/query?${qs()}&format=csv`} className={!sel.length ? 'disabled' : ''}><button disabled={!sel.length}>Download CSV</button></a></div>
       </div>

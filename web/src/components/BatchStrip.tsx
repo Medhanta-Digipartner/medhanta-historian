@@ -23,6 +23,6 @@ export function BatchStrip({ machines, from, to, onPick }: { machines: { id: num
       const steps = x.c.steps.filter((s) => s.batchId === b.id).map((s) => s.stepName || s.step).filter(Boolean);
       return <button key={b.id} className="chip chip-info" title={`${b.source === 'truebatch' ? `from ${editionName(b.edition)}` : "from the machine's batch-id tag"}; ${when(b.start)} – ${b.end ? when(b.end) : 'running'}${steps.length ? `; ${steps.join(', ')}` : ''}`}
         onClick={() => onPick?.(new Date(b.start).getTime() / 1000, b.end ? new Date(b.end).getTime() / 1000 : serverNowMs() / 1000)}>
-        {b.batchNo}{b.product ? ` · ${b.product}` : ''} · {time(b.start).slice(0, 5)}–{b.end ? time(b.end).slice(0, 5) : 'now'}{steps.length ? ` · ${[...new Set(steps)].join(', ')}` : ''}</button>;
+        {b.batchNo}{b.source === 'truebatch' && b.edition ? ` · ${editionName(b.edition)}` : ''}{b.product ? ` · ${b.product}` : ''} · {time(b.start).slice(0, 5)}–{b.end ? time(b.end).slice(0, 5) : 'now'}{steps.length ? ` · ${[...new Set(steps)].join(', ')}` : ''}</button>;
     })}</div>)}</div>;
 }
