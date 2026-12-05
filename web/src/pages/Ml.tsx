@@ -7,6 +7,7 @@ import { can, type Me } from '../App.js';
 import { kindOf } from '../kind.js';
 import { RecBox, type Rec } from '../components/Rec.js';
 import { SOFT_ADVISORY, SoftScatter, sourceText, type SoftSpec, type SoftValidation } from '../components/Soft.js';
+import { serverNow, serverNowMs } from '../clock.js';
 
 interface Model { id: number; machineId: number; kind: string; version: number; params: Record<string, unknown>; from: string | null; to: string | null; createdAt: string;
   createdBy: string | null; approvedBy: string | null; approvedAt: string | null; importance: { tags: { tag: string; tagId: number | null; score: number; reason: string;
@@ -122,12 +123,12 @@ function AnomalyCard({ machine, model, me, busy, run, approveBtn }: { machine: n
     episodes: { start: number; end: number }[]; names: string[] } | null>(null);
   const [contrib, setContrib] = useState<{ t: number; t2: number[]; spe: number[] } | null>(null);
   const [train, setTrain] = useState(false);
-  const [from, setFrom] = useState(() => new Date(Date.now() - 44 * DAY).toISOString().slice(0, 10));
-  const [to, setTo] = useState(() => new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10));
+  const [from, setFrom] = useState(() => new Date(serverNowMs() - 44 * DAY).toISOString().slice(0, 10));
+  const [to, setTo] = useState(() => new Date(serverNowMs() - 30 * DAY).toISOString().slice(0, 10));
   useEffect(() => {
     setScore(null); setContrib(null);
     if (!model) return;
-    get<typeof score>(`/api/ml/mspc/${model.id}/score?from=${new Date(Date.now() - days * DAY).toISOString()}&to=${new Date().toISOString()}`).then(setScore).catch(() => {});
+    get<typeof score>(`/api/ml/mspc/${model.id}/score?from=${new Date(serverNowMs() - days * DAY).toISOString()}&to=${serverNow().toISOString()}`).then(setScore).catch(() => {});
   }, [model?.id, days]);
   const pick = (t: number) => model && get<{ contributions?: { t: number; t2: number[]; spe: number[] } }>(`/api/ml/mspc/${model.id}/score?from=${new Date(t * 1000 - 3600_000).toISOString()}&to=${new Date(t * 1000 + 600_000).toISOString()}&at=${t}`)
     .then((r) => setContrib(r.contributions ?? null));

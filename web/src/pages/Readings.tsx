@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../api.js';
 import { limitState, num, onOff, stateWord, when, whenSec } from '../fmt.js';
+import { serverNow, serverNowMs } from '../clock.js';
 
 // Readings table (logsheet): rows = times (newest first), columns = tags. Interval raw = every stored value;
 // 1 min / 15 min / 1 h = the average over the interval (from the summaries; min-max on hover) or the spot reading at
@@ -21,8 +22,8 @@ export function Readings({ params }: { params: URLSearchParams }) {
   const [machines, setMachines] = useState<{ id: number; code: string; name: string }[]>([]);
   const [machine, setMachine] = useState<number | null>(Number(params.get('machine')) || null);
   const [period, setPeriod] = useState<number | null>(8 * 3600);             // null = custom from/to
-  const [from, setFrom] = useState(local(new Date(Date.now() - 86400_000)));
-  const [to, setTo] = useState(local(new Date()));
+  const [from, setFrom] = useState(local(new Date(serverNowMs() - 86400_000)));
+  const [to, setTo] = useState(local(serverNow()));
   const [interval, setIntervalKind] = useState('15m');
   const [mode, setMode] = useState<'avg' | 'spot'>('avg');
   const [size, setSize] = useState(100);
@@ -34,7 +35,7 @@ export function Readings({ params }: { params: URLSearchParams }) {
   useEffect(() => {
     if (!machine) return;
     const load = () => {
-      const [f, t] = live ? [new Date(Date.now() - period! * 1000), new Date()] : [fromLocal(from), fromLocal(to)];
+      const [f, t] = live ? [new Date(serverNowMs() - period! * 1000), serverNow()] : [fromLocal(from), fromLocal(to)];
       get<Res>(`/api/readings?machineId=${machine}&from=${f.toISOString()}&to=${t.toISOString()}&interval=${interval}&mode=${mode}&page=${page}&size=${size}`)
         .then((r) => { setRes(r); setErr(null); }).catch((e) => setErr(e.message));
     };
@@ -59,7 +60,7 @@ export function Readings({ params }: { params: URLSearchParams }) {
     })])].map((l) => l.map((x) => `"${String(x).replaceAll('"', '""')}"`).join(','));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
-    a.download = `readings-${mcode}-${interval}-${new Date().toISOString().slice(0, 16)}.csv`;
+    a.download = `readings-${mcode}-${interval}-${serverNow().toISOString().slice(0, 16)}.csv`;
     a.click();
   };
   return (
@@ -111,7 +112,7 @@ export function Readings({ params }: { params: URLSearchParams }) {
           <span className="small">Page {page + 1} of {pages} ({res.total} rows)</span>
           <button disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Older</button>
         </div>
-        <p className="muted small">* calculated tag. Printed {when(new Date())}.</p>
+        <p className="muted small">* calculated tag. Printed {when(serverNow())}.</p>
       </>}
     </>
   );

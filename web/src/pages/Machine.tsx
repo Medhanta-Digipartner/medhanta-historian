@@ -10,6 +10,7 @@ import { TopTags } from './Ml.js';
 import { can } from '../App.js';
 import { QrLabel } from '../components/Qr.js';
 import { SoftPanel } from '../components/Soft.js';
+import { serverNowMs } from '../clock.js';
 
 interface Live {
   machine: { id: number; itemId: string; code: string; name: string; type: string | null };
@@ -65,7 +66,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
           <div className="card">
             <h2>Now</h2>
             <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : 'chip-warn'}`}>{st}</span>
-              {l.batch && <span className="chip chip-info wrap">Batch {l.batch.batchNo} · {l.batch.productText || l.batch.product} · {dur((Date.now() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
+              {l.batch && <span className="chip chip-info wrap">Batch {l.batch.batchNo} · {l.batch.productText || l.batch.product} · {dur((serverNowMs() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
             {(() => { const s = ctx?.steps.filter((x) => !x.end).pop(); return s || ctx?.running ? <div className="small">{s ? <>Step: <b>{s.stepName || s.step}</b></> : null}
               {ctx?.running?.expected_finish_at ? ` · expected finish ${when(ctx.running.expected_finish_at)} (Operations)` : ''}</div> : null; })()}
             {l.connections.map((c) => <div key={c.name} className="small"><b>{c.name}</b> ({c.kind.toUpperCase()}): {c.state ?? 'not seen'} · last value {ago(c.lastValueAt)}

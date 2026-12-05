@@ -40,6 +40,8 @@ export interface AppOptions {
   identity?: Sql;
   /** Platform links to other products' report views (TrueBatch, Operations, LIMS). Optional. */
   links?: Links;
+  /** A simulated plant (MEDHANTA_SIMULATED=1): health says so and every screen shows the simulated-data bar. */
+  simulated?: boolean;
 }
 
 export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
@@ -47,6 +49,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: o.logger ?? false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
   app.decorate('cookieSecure', o.cookieSecure ?? true);
   app.decorate('master', master);
+  app.decorate('simulated', o.simulated ?? false);
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ConnectionOff) return reply.code(503).send({ error: 'connection_off', problems: [err.message] });
     if (err instanceof Refusal) return reply.code(400).send({ error: 'refused', problems: [err.message] });
@@ -73,10 +76,11 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
     return payload;
   });
 
+  // Needs no session: the screens read `simulated` and the server's time from it before anything else.
   app.get('/api/health', async (_req, reply) => {
     try {
       await sql`select 1`;
-      return { status: 'ok', version: VERSION };
+      return { status: 'ok', version: VERSION, serverTime: new Date().toISOString(), ...(o.simulated ? { simulated: true } : {}) };
     } catch {
       return reply.code(503).send({ status: 'error', version: VERSION });
     }
@@ -110,5 +114,6 @@ declare module 'fastify' {
   interface FastifyInstance {
     cookieSecure: boolean;
     master: Master;
+    simulated: boolean;
   }
 }

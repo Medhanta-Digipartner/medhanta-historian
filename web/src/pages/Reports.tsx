@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
 import { count, dur, num, stateWord, UNSIGNED_LIMIT, when } from '../fmt.js';
+import { serverNowMs } from '../clock.js';
 
 interface Report { title: string; from: string; to: string; generatedAt: string; machine: { code: string; name: string } | null;
   batch?: { batchNo: string; product: string; productName?: string | null; running: boolean };
@@ -9,7 +10,7 @@ interface Report { title: string; from: string; to: string; generatedAt: string;
   alarms: { id: number; tag: string; level: string; direction: string; limit: number; start: string; end: string | null; worst: number; ackBy: string | null; ackComment: string | null; unsignedLimit?: boolean }[];
   findings: { id: number; kind: string; severity: string; title: string; start: string }[] }
 
-const today = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+const today = () => new Date(serverNowMs() + 5.5 * 3600_000).toISOString().slice(0, 10);
 const lim = (lo: number | null | undefined, hi: number | null | undefined) => (lo == null && hi == null ? '-' : `${lo == null ? '' : num(lo)} .. ${hi == null ? '' : num(hi)}`);
 
 export function Reports({ params }: { params: URLSearchParams }) {

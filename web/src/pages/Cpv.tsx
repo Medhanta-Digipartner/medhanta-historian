@@ -4,6 +4,7 @@ import { num, rangeText, when } from '../fmt.js';
 import { Chart, type ChartLine } from '../components/Chart.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
+import { serverNow, serverNowMs } from '../clock.js';
 
 // A4: continued process verification of IN-PROCESS parameters (CPP tags): each batch's statistics against the validated
 // range read from TrueBatch (batch record limits) or LIMS (spec), else the signed historian limits. Batch-level CPV of
@@ -27,7 +28,7 @@ export function Cpv({ me }: { me: Me }) {
   const [pick, setPick] = useState<{ product: string; tagId: number } | null>(null);
   const [tr, setTr] = useState<Trend | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [rp, setRp] = useState<{ product: string; from: string; to: string }>({ product: '', from: iso(new Date(Date.now() - 90 * 86400_000)), to: iso(new Date()) });
+  const [rp, setRp] = useState<{ product: string; from: string; to: string }>({ product: '', from: iso(new Date(serverNowMs() - 90 * 86400_000)), to: iso(serverNow()) });
   const [sum, setSum] = useState<Summary | null>(null);
   const [conclusion, setConclusion] = useState('');
   const [sign, setSign] = useState(false);

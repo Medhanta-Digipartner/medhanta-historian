@@ -3,6 +3,7 @@ import { get } from '../api.js';
 import { when, num } from '../fmt.js';
 import { Chart, COLORS, type ChartLine, type ChartRange, type ChartSeries } from '../components/Chart.js';
 import { BatchStrip } from '../components/BatchStrip.js';
+import { serverNowMs } from '../clock.js';
 
 interface Tag { id: number; name: string; unit: string; machineId: number | null; dataType: string; kind: string; group: string; description: string }
 interface Trend { tags: { id: number; name: string; unit: string }[]; limits: { tagId: number; alertLo: number | null; alertHi: number | null; actionLo: number | null; actionHi: number | null }[];
@@ -19,7 +20,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
   const [sel, setSel] = useState<number[]>(() => (params.get('tags') ?? '').split(',').filter(Boolean).map(Number));
   const [range, setRange] = useState<[number, number]>(() => {
     const r = RANGES.find(([k]) => k === params.get('range'))?.[1] ?? 6 * 3600;
-    const now = Date.now() / 1000;
+    const now = serverNowMs() / 1000;
     return [Number(params.get('from')) || now - r, Number(params.get('to')) || now];
   });
   const [live, setLive] = useState(!params.get('from'));
@@ -31,7 +32,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
     if (!sel.length) { setData(null); return; }
     const load = () => {
       const span = range[1] - range[0];
-      const [f, t] = live ? [Date.now() / 1000 - span, Date.now() / 1000] : range;
+      const [f, t] = live ? [serverNowMs() / 1000 - span, serverNowMs() / 1000] : range;
       get<Trend>(`/api/trend?tags=${sel.join(',')}&from=${new Date(f * 1000).toISOString()}&to=${new Date(t * 1000).toISOString()}`)
         .then((d) => { setData(d); setErr(null); }).catch((e) => setErr(e.message));
     };
@@ -60,7 +61,7 @@ export function Trends({ params }: { params: URLSearchParams }) {
         }
       }
     });
-    for (const a of data.alarms) ranges.push({ from: new Date(a.start).getTime() / 1000, to: a.end ? new Date(a.end).getTime() / 1000 : Date.now() / 1000, color: a.level === 'action' ? '#c0352b22' : '#f7941d22' });
+    for (const a of data.alarms) ranges.push({ from: new Date(a.start).getTime() / 1000, to: a.end ? new Date(a.end).getTime() / 1000 : serverNowMs() / 1000, color: a.level === 'action' ? '#c0352b22' : '#f7941d22' });
     return { series, lines, ranges };
   }, [data, units]);
 
@@ -88,16 +89,16 @@ export function Trends({ params }: { params: URLSearchParams }) {
         <div className="card">
           <div className="row" style={{ margin: 0, justifyContent: 'space-between' }}>
             <div className="pill-row">{RANGES.map(([k, s]) => <button key={k} className={live && Math.abs(span - s) < 2 ? 'on' : ''}
-              onClick={() => { setLive(true); setRange([Date.now() / 1000 - s, Date.now() / 1000]); }}>{k}</button>)}</div>
+              onClick={() => { setLive(true); setRange([serverNowMs() / 1000 - s, serverNowMs() / 1000]); }}>{k}</button>)}</div>
             <div className="pill-row">
-              {!live && <button onClick={() => { setLive(true); setRange([Date.now() / 1000 - span, Date.now() / 1000]); }}>Back to live</button>}
+              {!live && <button onClick={() => { setLive(true); setRange([serverNowMs() / 1000 - span, serverNowMs() / 1000]); }}>Back to live</button>}
               <button onClick={csv} disabled={!data}>Export CSV</button></div>
           </div>
           {err && <p className="error">{err}</p>}
           {!sel.length && <p className="muted">Pick tags on the right (up to 12) to compare them.</p>}
           {data && <Chart series={series} lines={lines} ranges={ranges} height={420} onZoom={(a, b) => { setLive(false); setRange([a, b]); }} />}
           {data && <BatchStrip machines={machines.filter((m) => sel.some((id) => tags.find((x) => x.id === id)?.machineId === m.id))}
-            from={live ? Date.now() / 1000 - span : range[0]} to={live ? Date.now() / 1000 : range[1]} onPick={(a, b) => { setLive(false); setRange([a, b]); }} />}
+            from={live ? serverNowMs() / 1000 - span : range[0]} to={live ? serverNowMs() / 1000 : range[1]} onPick={(a, b) => { setLive(false); setRange([a, b]); }} />}
           {data && <p className="muted small">{when(range[0] * 1000)} – {live ? 'now (live)' : when(range[1] * 1000)} · source: {[...new Set(data.series.map((s) => s.source))].join(', ')}
             {' '}(raw up to 6 h, 1-minute summaries up to 8 days, then 1-hour; the shaded band is min–max) · drag on the chart to zoom, double-click to reset.
             {data.alarms.length ? ` · ${data.alarms.length} alarm periods shaded.` : ''}</p>}

@@ -1,3 +1,4 @@
+import { serverNowMs } from './clock.js';
 export const TZ = 'Asia/Kolkata';
 // One date style in every Medhanta product: "30 Nov 2026, 22:30 IST" (day, month, year, 24 h, plant time).
 const dtf = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -58,7 +59,7 @@ export function dur(s: number | null | undefined) {
 }
 /** A time span given in days, as people say it: "8 h", "2.6 days". */
 export const days = (d: number | null | undefined) => (d == null ? '-' : d < 2 ? `${Math.max(1, Math.round(d * 24))} h` : `${fmtNum(d, 1)} days`);
-export const ago = (d: string | null | undefined) => (d ? dur((Date.now() - new Date(d).getTime()) / 1000) + ' ago' : 'never');
+export const ago = (d: string | null | undefined) => (d ? dur((serverNowMs() - new Date(d).getTime()) / 1000) + ' ago' : 'never');
 export const short = (name: string) => name.slice(name.indexOf('.') + 1);
 /** Limit state of a value: ok | alert | action | none */
 export function limitState(v: number | null | undefined, l: { alertLo?: number | null; alertHi?: number | null; actionLo?: number | null; actionHi?: number | null }) {

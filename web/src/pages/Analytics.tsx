@@ -3,6 +3,7 @@ import { get } from '../api.js';
 import { count, fmtNum, num, short, when, dur } from '../fmt.js';
 import { ruleBreakSummary } from '../../../shared/spc.js';
 import { Chart, COLORS, type ChartLine, type ChartSeries } from '../components/Chart.js';
+import { serverNowMs } from '../clock.js';
 
 // Upgrade phase 1 read-only views: SPC charts (A3), alarm-management analytics (A5) and arbitrary-interval
 // resample/export (A2). All information only; nothing is signed here.
@@ -51,7 +52,7 @@ function Spc() {
   useEffect(() => { get<Tag[]>('/api/tags').then((ts) => { const nums = ts.filter((t) => t.dataType === 'number'); setTags(nums); if (nums[0]) setTagId((id) => id ?? nums[0]!.id); }); }, []);
   useEffect(() => {
     if (!tagId) return;
-    const to = Date.now() / 1000, from = to - span;
+    const to = serverNowMs() / 1000, from = to - span;
     get<SpcResp>(`/api/spc?tagId=${tagId}&from=${iso(from)}&to=${iso(to)}&chart=${chart}&source=${source}&n=${n}`)
       .then((d) => { setData(d); setErr(null); }).catch((e) => { setErr(e.message); setData(null); });
   }, [tagId, chart, source, span, n]);
@@ -134,7 +135,7 @@ function AlarmPerf() {
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { get<{ id: number; code: string }[]>('/api/machines').then(setMachines); }, []);
   useEffect(() => {
-    const to = Date.now() / 1000, from = to - span;
+    const to = serverNowMs() / 1000, from = to - span;
     get<AlarmAnalytics>(`/api/alarm-analytics?from=${iso(from)}&to=${iso(to)}${machineId ? `&machineId=${machineId}` : ''}`)
       .then((d) => { setData(d); setErr(null); }).catch((e) => setErr(e.message));
   }, [machineId, span]);
@@ -188,7 +189,7 @@ function Resample() {
   const [data, setData] = useState<{ series: { tagId: number; name: string; unit: string; points: { t: number; v: number | null; uncertain?: boolean }[] }[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { get<Tag[]>('/api/tags').then((ts) => setTags(ts.filter((t) => t.dataType === 'number'))); }, []);
-  const qs = () => { const to = Date.now() / 1000, from = to - span; return `tags=${sel.join(',')}&from=${iso(from)}&to=${iso(to)}&step=${step}&agg=${agg}&source=${source}`; };
+  const qs = () => { const to = serverNowMs() / 1000, from = to - span; return `tags=${sel.join(',')}&from=${iso(from)}&to=${iso(to)}&step=${step}&agg=${agg}&source=${source}`; };
   const run = () => { if (!sel.length) return; get<typeof data>(`/api/query?${qs()}`).then((d) => { setData(d); setErr(null); }).catch((e) => { setErr(e.message); setData(null); }); };
   const toggle = (id: number) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length >= 12 ? s : [...s, id]));
   const times = data?.series[0]?.points.map((p) => p.t) ?? [];

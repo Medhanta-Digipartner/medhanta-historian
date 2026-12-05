@@ -4,6 +4,7 @@ import { dur, num, UNSIGNED_LIMIT, when } from '../fmt.js';
 import { SignDialog } from '../components/Sign.js';
 import { can, type Me } from '../App.js';
 import { NotesCard } from '../components/Notes.js';
+import { serverNowMs } from '../clock.js';
 
 interface Alarm { id: number; tagId: number; tag: string; unit: string; level: string; direction: string; limit: number; start: string; end: string | null; worst: number;
   durationS: number; batchNo?: string | null; batchProduct?: string | null; batchStep?: string | null; ackBy: string | null; ackAt: string | null; ackComment: string | null; ackSignatureId: number | null; unsignedLimit?: boolean }
@@ -21,7 +22,7 @@ export function Alarms({ me }: { me: Me }) {
     try { await post(`/api/alarms/${ack!.id}/ack`, { comment }); setAck(null); setComment(''); void load(); } catch (e) { setErr((e as Error).message); }
   };
   const trend = (a: Alarm) => {
-    const s = new Date(a.start).getTime() / 1000, e = a.end ? new Date(a.end).getTime() / 1000 : Date.now() / 1000;
+    const s = new Date(a.start).getTime() / 1000, e = a.end ? new Date(a.end).getTime() / 1000 : serverNowMs() / 1000;
     const pad = Math.max(1800, (e - s) * 0.5);
     return `#/trends?tags=${a.tagId}&from=${Math.round(s - pad)}&to=${Math.round(e + pad)}`;
   };

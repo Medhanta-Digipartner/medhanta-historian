@@ -15,6 +15,7 @@ import { Maintenance } from './pages/Maintenance.js';
 import { Cpv } from './pages/Cpv.js';
 import { Snapshot } from './pages/Snapshot.js';
 import { Scan } from './pages/Scan.js';
+import { setServerTime } from './clock.js';
 
 export interface Me { id: number; username: string; fullName: string; permissions: string[] }
 export const can = (me: Me, ...codes: string[]) => codes.some((c) => me.permissions.includes(c));
@@ -38,7 +39,12 @@ export function App() {
   const [menu, setMenu] = useState(false);
   const { path, params } = useHash();
   useEffect(() => setMenu(false), [path]);
-  useEffect(() => { get<Me>('/api/me').then((m) => {
+  // A simulated plant says so on every screen (GET /api/health needs no session); its server time sets the screens'
+  // "now" (clock.ts) before any screen opens.
+  const [simulated, setSimulated] = useState(false);
+  useEffect(() => { get<{ simulated?: boolean; serverTime?: string }>('/api/health')
+    .then((h) => { setServerTime(h.serverTime); setSimulated(!!h.simulated); }, () => {})
+    .then(() => get<Me>('/api/me')).then((m) => {
     setMe(m);
     // back from sign-in: open the page the person came for (e.g. a machine label scanned on a phone)
     const back = sessionStorage.getItem('historian.after-login');
@@ -55,7 +61,8 @@ export function App() {
     window.location.hash = sessionStorage.getItem('historian.return') ?? '#/';
   }, [path]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 6000); return () => clearTimeout(t); } }, [toast]);
-  if (!me) return <div className="page"><p className="muted">Loading ...</p></div>;
+  const banner = simulated && <div className="sim-banner" role="note">Simulated demo data · fictional plant</div>;
+  if (!me) return <>{banner}<div className="page"><p className="muted">Loading ...</p></div></>;
   const top = '/' + (path.split('/')[1] ?? '');
   const logout = async () => { const r = await post<{ logoutUrl: string | null }>('/api/logout'); window.location.href = r.logoutUrl ?? '/'; };
   let page;
@@ -76,6 +83,7 @@ export function App() {
   else page = <Overview />;
   return (
     <>
+      {banner}
       <header className="bar">
         <a className="brand" href="#/"><img src="/medhanta-mark.png" alt="" /><span><b>Medhanta Historian</b><small>Plant data + ML</small></span></a>
         <button className="menu-btn" aria-expanded={menu} onClick={() => setMenu(!menu)}>{menu ? 'Close' : 'Menu'}</button>

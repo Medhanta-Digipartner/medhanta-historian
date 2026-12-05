@@ -23,7 +23,9 @@ const ml = config.ML_URL ? httpMlClient(config.ML_URL) : undefined;
 const signOn = oidcSignOn({ issuer: config.OIDC_ISSUER, clientId: config.OIDC_CLIENT_ID, clientSecret: config.OIDC_CLIENT_SECRET,
   redirectUri: config.OIDC_REDIRECT_URI });
 const master = sqlMaster(md, process.env.MASTER_SCHEMA ?? 'report');
-const app = await buildApp({ sql, signOn, master, ml, logger: true, cookieSecure: config.COOKIE_SECURE, displayTz: config.DISPLAY_TZ, identity, links });
+const app = await buildApp({ sql, signOn, master, ml, logger: true, cookieSecure: config.COOKIE_SECURE, displayTz: config.DISPLAY_TZ, identity, links,
+  // A simulated plant (simulation clock, invented data): the platform sets MEDHANTA_SIMULATED=1; every screen then says so.
+  simulated: process.env.MEDHANTA_SIMULATED === '1' });
 await setPublicUrl(sql, config.PUBLIC_URL ?? new URL(config.OIDC_REDIRECT_URI).origin);
 await setProductCodes(sql);
 await app.listen({ port: config.PORT, host: config.HOST });

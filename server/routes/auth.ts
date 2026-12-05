@@ -16,10 +16,12 @@ const PENDING_COOKIE = 'hsignon';
 const PENDING_SECONDS = 600;
 const SIGN_MINUTES = 10;
 
-const page = (title: string, text: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
+// A simulated plant's pages carry the same simulated-data bar as the screens.
+const SIM_BAR = '<div class="sim-banner" role="note" style="position:fixed;top:0;left:0;right:0;background:#6b4a12;color:#fff;text-align:center;font-weight:600;padding:4px 16px;font-size:0.9rem">Simulated demo data · fictional plant</div>';
+const page = (title: string, text: string, simulated = false) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
 <style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#333}a{color:#1c7ed6}</style>
-</head><body><h1>${title}</h1><p>${text}</p><p><a href="/">Back</a></p></body></html>`;
+</head><body>${simulated ? SIM_BAR : ''}<h1>${title}</h1><p>${text}</p><p><a href="/">Back</a></p></body></html>`;
 
 /** A signed action: checks the payload, does the change, returns what the browser should see. */
 export interface SignedAction {
@@ -50,13 +52,13 @@ export function authRoutes(app: FastifyInstance, sql: Sql, signOn: SignOn) {
     const [state, verifier] = (req.cookies[PENDING_COOKIE] ?? '').split('.');
     void reply.clearCookie(PENDING_COOKIE, { path: '/cb' });
     if (!q.success || !state || !verifier || state !== q.data.state) {
-      return reply.code(400).type('text/html').send(page('Sign-in expired', 'This sign-in link is no longer valid. <a href="/login">Sign in again</a>.'));
+      return reply.code(400).type('text/html').send(page('Sign-in expired', 'This sign-in link is no longer valid. <a href="/login">Sign in again</a>.', app.simulated));
     }
     let who;
     try {
       who = await signOn.exchange(q.data.code, verifier);
     } catch {
-      return reply.code(401).type('text/html').send(page('Sign-in failed', 'The sign-in service did not confirm who you are.'));
+      return reply.code(401).type('text/html').send(page('Sign-in failed', 'The sign-in service did not confirm who you are.', app.simulated));
     }
     if (state.startsWith('sign~')) return finishSignature(state.slice(5), who.sub, reply);
 
@@ -82,8 +84,8 @@ export function authRoutes(app: FastifyInstance, sql: Sql, signOn: SignOn) {
     });
     if ('refused' in out) {
       return reply.code(403).type('text/html').send(out.refused === 'permission'
-        ? page('No access', 'You have no right to use the historian. Ask your administrator.')
-        : page('Login cannot be used', 'This login cannot be used here. Ask your administrator.'));
+        ? page('No access', 'You have no right to use the historian. Ask your administrator.', app.simulated)
+        : page('Login cannot be used', 'This login cannot be used here. Ask your administrator.', app.simulated));
     }
     void reply.setCookie(SESSION_COOKIE, out.sid, { path: '/', httpOnly: true, sameSite: 'strict', secure: app.cookieSecure });
     return reply.redirect('/');
@@ -146,7 +148,7 @@ export function authRoutes(app: FastifyInstance, sql: Sql, signOn: SignOn) {
   app.get<{ Params: { id: string } }>('/sign/:id', async (req, reply) => {
     const [r] = await sql<{ id: string }[]>`select id from sign_requests where id = ${req.params.id} and done_at is null
       and created_at > now() - make_interval(mins => ${SIGN_MINUTES})`;
-    if (!r) return reply.code(400).type('text/html').send(page('Signature expired', 'Start the signature again.'));
+    if (!r) return reply.code(400).type('text/html').send(page('Signature expired', 'Start the signature again.', app.simulated));
     return startSignOn(reply, `sign~${r.id}`, { prompt: 'login' });
   });
 
@@ -158,7 +160,7 @@ export function authRoutes(app: FastifyInstance, sql: Sql, signOn: SignOn) {
   });
 
   async function finishSignature(id: string, sub: string, reply: import('fastify').FastifyReply) {
-    const done = (title: string, text: string, code = 400) => reply.code(code).type('text/html').send(page(title, text));
+    const done = (title: string, text: string, code = 400) => reply.code(code).type('text/html').send(page(title, text, app.simulated));
     const [r] = await sql<{ user_id: number; action: string; payload: { payload: unknown; reason: string }; employee_id: string; full_name: string; username: string }[]>`
       select s.user_id::int, s.action, s.payload, u.employee_id::text, u.full_name, u.username from sign_requests s join users u on u.id = s.user_id
       where s.id = ${id} and s.done_at is null and s.created_at > now() - make_interval(mins => ${SIGN_MINUTES})`;
