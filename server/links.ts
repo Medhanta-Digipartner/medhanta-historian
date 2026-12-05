@@ -1,20 +1,28 @@
 import type { Sql, Tx } from './db.js';
 import { isCut } from './master.js';
+import { EDITIONS, type Edition } from '../shared/editions.js';
 
 // Platform links (phase 2): the historian READS other products' report views with its own read-only login, one pool
-// per provider (TRUEBATCH_DATABASE_URL, OPS_DATABASE_URL, LIMS_DATABASE_URL). Never a write. A view that is not there
+// per provider (TRUEBATCH_DATABASE_URL, TRUEBATCH_CAPSULES_DATABASE_URL, TRUEBATCH_INJECTABLES_DATABASE_URL, OPS_DATABASE_URL,
+// LIMS_DATABASE_URL). Never a write. A view that is not there
 // or not granted is skipped (null), so a site without a product still works. Every read is a read-only transaction
 // with a short timeout. Text comparisons only.
-//   truebatch: equipment_use_v1 (machine <-> batch <-> step), batch_fact_v1 (released), material_use_v1 (lots),
+//   truebatch, truebatch_capsules, truebatch_injectables (the TrueBatch editions, same four views each; every row read
+//   carries its edition, and an edition that is not linked is simply not read):
+//              equipment_use_v1 (machine <-> batch <-> step), batch_fact_v1 (released), material_use_v1 (lots),
 //              reading_v1 (validated in-process limits of the master batch record)
 //   ops:       running_batch_v1 (the running step and expected finish of a batch)
 //   lims:      coa_v1 (release decision of a batch), result_v1 (spec limits of a test)
 //   logbook:   work_order_v1 (LEAD work orders planned from a maintenance recommendation, by source_ref)
 
 export interface Source { sql: Sql; schema: string }
-export interface Links { truebatch?: Source; ops?: Source; lims?: Source; logbook?: Source }
+export interface Links { truebatch?: Source; truebatch_capsules?: Source; truebatch_injectables?: Source; ops?: Source; lims?: Source; logbook?: Source }
 
 export const linkNames = (l: Links) => (Object.keys(l) as (keyof Links)[]).filter((k) => l[k]);
+/** The TrueBatch editions linked here (Tablets, Capsules, Injectables). */
+export const editionsOn = (l: Links): Edition[] => EDITIONS.filter((e) => l[e]);
+/** Any TrueBatch edition linked. */
+export const trueBatchOn = (l: Links) => editionsOn(l).length > 0;
 
 /** Whether a view is there and this login may read it (same check as the Deviations readers). */
 export async function canRead(tx: Sql | Tx, schema: string, view: string): Promise<boolean> {
@@ -42,49 +50,65 @@ async function readView<T>(src: Source | undefined, view: string, run: (tx: Tx, 
   }
 }
 
-export interface EquipmentUse { batch_number: string; equipment_code: string; step: string | null; step_name: string | null; started_at: Date | null; ended_at: Date | null; product_code: string | null }
+/** Runs a read on every linked TrueBatch edition (or only `only`'s editions; a batch without one, e.g. from a batch-id
+ *  tag, may be in any), each row tagged with its edition. Null when no edition could be read. */
+async function readEditions<T>(l: Links, view: string, run: (tx: Tx, v: string, e: Edition) => Promise<T[]>,
+  only?: readonly (string | null | undefined)[]): Promise<(T & { edition: Edition })[] | null> {
+  const want = only && only.length && only.every((e) => !!e) ? new Set(only) : null;
+  let read = false;
+  const out: (T & { edition: Edition })[] = [];
+  for (const e of editionsOn(l)) {
+    if (want && !want.has(e)) continue;
+    const rows = await readView(l[e], view, (tx, v) => run(tx, v, e));
+    if (rows) { read = true; out.push(...rows.map((r) => ({ ...r, edition: e }))); }
+  }
+  return read ? out : null;
+}
 
-/** TrueBatch: uses of these machines (by master code) that started after `since`, with the batch's product. */
-export function equipmentUses(l: Links, codes: string[], since: Date) {
-  return readView(l.truebatch, 'equipment_use_v1', async (tx, v) => {
+export interface EquipmentUse { edition?: Edition; batch_number: string; equipment_code: string; step: string | null; step_name: string | null; started_at: Date | null; ended_at: Date | null; product_code: string | null }
+
+/** TrueBatch (every linked edition): uses of these machines (by master code) that started after `since`, with the
+ *  batch's product from the same edition. */
+export function equipmentUses(l: Links, codes: string[], since: Date, editions?: readonly Edition[]) {
+  return readEditions(l, 'equipment_use_v1', async (tx, v, e) => {
     if (!codes.length) return [] as EquipmentUse[];
-    const fact = await canRead(tx, l.truebatch!.schema, 'batch_fact_v1');
+    const fact = await canRead(tx, l[e]!.schema, 'batch_fact_v1');
     const rows = await tx.unsafe<EquipmentUse[]>(`
       select x->>'batch_number' as batch_number, x->>'equipment_code' as equipment_code, x->>'step' as step, x->>'step_name' as step_name,
         (x->>'started_at')::timestamptz as started_at, (x->>'ended_at')::timestamptz as ended_at,
-        ${fact ? `(select f.product_code from "${l.truebatch!.schema}".batch_fact_v1 f where f.batch_number = x->>'batch_number' limit 1)` : 'null::text'} as product_code
+        ${fact ? `(select f.product_code from "${l[e]!.schema.replace(/"/g, '')}".batch_fact_v1 f where f.batch_number = x->>'batch_number' limit 1)` : 'null::text'} as product_code
       from (select to_jsonb(u) as x from ${v} u where u.equipment_code = any($1::text[]) and (u.started_at >= $2 or u.ended_at is null or u.ended_at >= $2)) r
       order by (x->>'started_at')::timestamptz limit 20000`, [codes, since]);
     return rows;
-  });
+  }, editions);
 }
 
-export interface BatchFact { batch_number: string; product_code: string | null; status: string | null; released: boolean; released_at: Date | null }
-/** TrueBatch: the batch facts (status, released) of these batch numbers. */
-export function batchFacts(l: Links, batchNos: string[]) {
-  return readView(l.truebatch, 'batch_fact_v1', async (tx, v) => (batchNos.length ? tx.unsafe<BatchFact[]>(`
+export interface BatchFact { edition?: Edition; batch_number: string; product_code: string | null; status: string | null; released: boolean; released_at: Date | null }
+/** TrueBatch: the batch facts (status, released) of these batch numbers (in these editions; default all linked). */
+export function batchFacts(l: Links, batchNos: string[], editions?: readonly (string | null)[]) {
+  return readEditions(l, 'batch_fact_v1', async (tx, v) => (batchNos.length ? tx.unsafe<BatchFact[]>(`
     select x->>'batch_number' as batch_number, x->>'product_code' as product_code, x->>'status' as status,
       coalesce((x->>'released')::boolean, false) as released, (x->>'released_at')::timestamptz as released_at
-    from (select to_jsonb(f) as x from ${v} f where f.batch_number = any($1::text[])) r`, [batchNos]) : []));
+    from (select to_jsonb(f) as x from ${v} f where f.batch_number = any($1::text[])) r`, [batchNos]) : []), editions);
 }
 
-export interface MaterialUse { lot_number: string; material_code: string; quantity: number | null; unit: string | null; step: string | null; step_name: string | null }
-/** TrueBatch: the material lots dispensed into a batch (all steps). */
-export function materialUse(l: Links, batchNo: string) {
-  return readView(l.truebatch, 'material_use_v1', async (tx, v) => tx.unsafe<MaterialUse[]>(`
+export interface MaterialUse { edition?: Edition; lot_number: string; material_code: string; quantity: number | null; unit: string | null; step: string | null; step_name: string | null }
+/** TrueBatch: the material lots dispensed into a batch (all steps), from the batch's edition (unknown: all linked). */
+export function materialUse(l: Links, batchNo: string, edition?: string | null) {
+  return readEditions(l, 'material_use_v1', async (tx, v) => tx.unsafe<MaterialUse[]>(`
     select x->>'lot_number' as lot_number, x->>'material_code' as material_code, (x->>'quantity')::numeric::float8 as quantity, x->>'unit' as unit,
       x->>'step' as step, x->>'step_name' as step_name
-    from (select to_jsonb(m) as x from ${v} m where m.batch_number = $1) r order by x->>'step', x->>'material_code' limit 500`, [batchNo]));
+    from (select to_jsonb(m) as x from ${v} m where m.batch_number = $1) r order by x->>'step', x->>'material_code' limit 500`, [batchNo]), [edition]);
 }
 
-export interface ReadingLimit { batch_number: string; field: string; parameter: string | null; unit: string | null; low_limit: number | null; high_limit: number | null; limit_of: string | null }
+export interface ReadingLimit { edition?: Edition; batch_number: string; field: string; parameter: string | null; unit: string | null; low_limit: number | null; high_limit: number | null; limit_of: string | null }
 /** TrueBatch: the validated in-process limits of the master batch record (reading_v1) for these batches and fields. */
-export function readingLimits(l: Links, batchNos: string[], keys: string[]) {
-  return readView(l.truebatch, 'reading_v1', async (tx, v) => (batchNos.length && keys.length ? tx.unsafe<ReadingLimit[]>(`
+export function readingLimits(l: Links, batchNos: string[], keys: string[], editions?: readonly (string | null)[]) {
+  return readEditions(l, 'reading_v1', async (tx, v) => (batchNos.length && keys.length ? tx.unsafe<ReadingLimit[]>(`
     select distinct x->>'batch_number' as batch_number, coalesce(x->>'field', '') as field, x->>'parameter' as parameter, x->>'unit' as unit,
       (x->>'low_limit')::numeric::float8 as low_limit, (x->>'high_limit')::numeric::float8 as high_limit, x->>'limit_of' as limit_of
     from (select to_jsonb(r) as x from ${v} r where r.batch_number = any($1::text[]) and (r.field = any($2::text[]) or r.parameter = any($2::text[]))
-      and (r.low_limit is not null or r.high_limit is not null)) q`, [batchNos, keys]) : []));
+      and (r.low_limit is not null or r.high_limit is not null)) q`, [batchNos, keys]) : []), editions);
 }
 
 export interface Coa { lot_number: string; decision: string | null; purpose: string | null; coa_number: string | null; decided_at: Date | null }
@@ -147,9 +171,10 @@ export function limsValues(l: Links, lots: string[], name?: string) {
     where x->>'value' is not null and ($2::text is null or coalesce(x->>'test_name', x->>'test_key') = $2::text) limit 50000`, [lots, name ?? null]) : []));
 }
 
-/** TrueBatch: in-process readings of these batches (field key, e.g. "hardness"), with the master batch record limits. */
+/** TrueBatch (every linked edition): in-process readings of these batches (field key, e.g. "hardness"), with the master
+ *  batch record limits. */
 export function tbValues(l: Links, batchNos: string[], field?: string) {
-  return readView(l.truebatch, 'reading_v1', async (tx, v) => (batchNos.length ? tx.unsafe<LabValue[]>(`
+  return readEditions(l, 'reading_v1', async (tx, v) => (batchNos.length ? tx.unsafe<LabValue[]>(`
     select x->>'batch_number' as lot, coalesce(x->>'field', x->>'parameter') as key, coalesce(x->>'parameter', x->>'field') as name,
       (x->>'value')::numeric::float8 as value, x->>'unit' as unit, null::text as limit_text,
       (x->>'low_limit')::numeric::float8 as lo, (x->>'high_limit')::numeric::float8 as hi, x->>'limit_of' as limit_of

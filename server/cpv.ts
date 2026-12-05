@@ -6,6 +6,7 @@ import { Refusal, productNames, type Master } from './master.js';
 import { limsLimits, parseLimitText, readingLimits, type Links } from './links.js';
 import { windowStats } from './routes/data.js';
 import { imr, ruleBreakSummary, show } from '../shared/spc.js';
+import { editionName } from '../shared/editions.js';
 import { signedActions } from './routes/auth.js';
 
 // A4 continued process verification (CPV) of IN-PROCESS critical process parameters (phase 2). Operations already
@@ -61,8 +62,8 @@ export async function runCpv(sql: Sql, links: Links, now = Date.now(), max = 200
 
 async function cpvChunk(sql: Sql, links: Links, now: number, max: number, after: { endKey: string; batchId: number; tagId: number } | null) {
   // the batches of a machine come from TrueBatch when it has any, else from its batch-id tag (never both: no double count)
-  const todo = await sql<{ batch_id: number; batch_no: string; product: string; machine_id: number; start_ts: Date; end_ts: Date; end_key: string; tag_id: number; tag: string; key: string | null }[]>`
-    select b.id::int as batch_id, b.batch_no, b.product, b.machine_id::int, b.start_ts, b.end_ts, b.end_ts::text as end_key, t.id as tag_id, t.name as tag, t.spec_test_key as key
+  const todo = await sql<{ batch_id: number; batch_no: string; edition: string | null; product: string; machine_id: number; start_ts: Date; end_ts: Date; end_key: string; tag_id: number; tag: string; key: string | null }[]>`
+    select b.id::int as batch_id, b.batch_no, b.edition, b.product, b.machine_id::int, b.start_ts, b.end_ts, b.end_ts::text as end_key, t.id as tag_id, t.name as tag, t.spec_test_key as key
     from batches b join tags t on t.machine_id = b.machine_id and t.cpp and t.active and t.data_type = 'number'
     where b.end_ts is not null and b.end_ts < ${new Date(now - 10 * 60_000)} and b.end_ts > ${new Date(now - 400 * DAY)} and b.product <> ''
       and b.source = (case when exists (select from batches x where x.machine_id = b.machine_id and x.source = 'truebatch') then 'truebatch' else 'tag' end)
@@ -74,7 +75,7 @@ async function cpvChunk(sql: Sql, links: Links, now: number, max: number, after:
   if (!todo.length) return { added: 0, seen: 0, last };
   const batchNos = [...new Set(todo.map((r) => r.batch_no))];
   const keys = [...new Set(todo.map((r) => r.key).filter((k): k is string => !!k))];
-  const tb = keys.length ? await readingLimits(links, batchNos, keys) : null;
+  const tb = keys.length ? await readingLimits(links, batchNos, keys, todo.map((r) => r.edition)) : null;
   const lims = keys.length ? await limsLimits(links, batchNos, keys) : null;
   const signed = await sql<{ tag_id: number; action_lo: number | null; action_hi: number | null; version: number }[]>`
     select tag_id, action_lo, action_hi, version from signed_limits where tag_id = any(${[...new Set(todo.map((r) => r.tag_id))]})`;
@@ -97,14 +98,15 @@ async function cpvChunk(sql: Sql, links: Links, now: number, max: number, after:
   return { added: n, seen: todo.length, last };
 }
 
-export function validatedRange(r: { batch_no: string; tag_id: number; key: string | null },
-  tb: { batch_number: string; field: string; parameter: string | null; low_limit: number | null; high_limit: number | null; limit_of: string | null; unit: string | null }[] | null,
+export function validatedRange(r: { batch_no: string; edition?: string | null; tag_id: number; key: string | null },
+  tb: { edition?: string; batch_number: string; field: string; parameter: string | null; low_limit: number | null; high_limit: number | null; limit_of: string | null; unit: string | null }[] | null,
   lims: { lot_number: string; key: string; limit_text: string | null }[] | null,
   signed: { tag_id: number; action_lo: number | null; action_hi: number | null; version: number }[]): Valid {
   if (r.key && tb) {
-    const hits = tb.filter((x) => x.batch_number === r.batch_no && (x.field === r.key || x.parameter === r.key));
+    // the batch's own edition (a batch number could be in two editions); a batch from a batch-id tag: any edition
+    const hits = tb.filter((x) => x.batch_number === r.batch_no && (!r.edition || !x.edition || x.edition === r.edition) && (x.field === r.key || x.parameter === r.key));
     const pick = hits.find((x) => x.limit_of === 'mean') ?? hits[0];
-    if (pick) return { lo: pick.low_limit, hi: pick.high_limit, source: 'truebatch', ref: `batch record ${r.batch_no}: ${pick.parameter ?? pick.field}${pick.limit_of ? ` (${pick.limit_of})` : ''}${pick.unit ? `, ${pick.unit}` : ''}` };
+    if (pick) return { lo: pick.low_limit, hi: pick.high_limit, source: 'truebatch', ref: `${editionName(pick.edition ?? r.edition)} batch record ${r.batch_no}: ${pick.parameter ?? pick.field}${pick.limit_of ? ` (${pick.limit_of})` : ''}${pick.unit ? `, ${pick.unit}` : ''}` };
   }
   if (r.key && lims) {
     const hit = lims.map((x) => ({ x, p: x.lot_number === r.batch_no && x.key === r.key ? parseLimitText(x.limit_text) : null })).find((y) => y.p);

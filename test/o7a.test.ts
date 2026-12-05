@@ -91,7 +91,8 @@ describe('R10-5 published views give the master product code', () => {
       'approved_by', 'approved_at', 'scope', 'read_at', 'data_as_of', 'machine_product_code']);
     expect((await cols('cpv_parameter_v1')).slice(-3)).toEqual(['read_at', 'data_as_of', 'machine_product_code']);
     expect((await cols('deviation_note_v1')).slice(-2)).toEqual(['sent_by', 'machine_product_code']);
-    expect(await cols('batch_v1')).toEqual(['batch_ref', 'equipment_id', 'batch_no', 'product', 'start_ts', 'end_ts', 'source', 'read_at', 'data_as_of', 'machine_product_code']);
+    expect(await cols('batch_v1')).toEqual(['batch_ref', 'equipment_id', 'batch_no', 'product', 'start_ts', 'end_ts', 'source', 'read_at', 'data_as_of', 'machine_product_code',
+      'edition']);   // TrueBatch edition of the batch (0013), added at the end too
     const [o] = await t.owner<{ o: string[] }[]>`select reloptions as o from pg_class where oid = 'report.cpv_report_v1'::regclass`;
     expect(o!.o).toContain('security_barrier=true');
   });

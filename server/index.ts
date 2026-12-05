@@ -17,7 +17,8 @@ const sql = connect(config.DATABASE_URL, { role: config.DB_APP_ROLE });
 const md = connect(config.MASTER_DATA_DATABASE_URL, MASTER_TIMEOUTS);
 const identity = config.IDENTITY_DATABASE_URL ? connect(config.IDENTITY_DATABASE_URL, MASTER_TIMEOUTS) : undefined;
 // Platform links: each provider's report views with this product's own read-only login (optional).
-const links: Links = Object.fromEntries(([['truebatch', config.TRUEBATCH_DATABASE_URL], ['ops', config.OPS_DATABASE_URL], ['lims', config.LIMS_DATABASE_URL], ['logbook', config.LOGBOOK_DATABASE_URL]] as const)
+const links: Links = Object.fromEntries(([['truebatch', config.TRUEBATCH_DATABASE_URL],
+  ['truebatch_capsules', config.TRUEBATCH_CAPSULES_DATABASE_URL], ['truebatch_injectables', config.TRUEBATCH_INJECTABLES_DATABASE_URL], ['ops', config.OPS_DATABASE_URL], ['lims', config.LIMS_DATABASE_URL], ['logbook', config.LOGBOOK_DATABASE_URL]] as const)
   .filter(([, url]) => !!url).map(([k, url]) => [k, { sql: connect(url!, MASTER_TIMEOUTS), schema: 'report' }]));
 const ml = config.ML_URL ? httpMlClient(config.ML_URL) : undefined;
 const signOn = oidcSignOn({ issuer: config.OIDC_ISSUER, clientId: config.OIDC_CLIENT_ID, clientSecret: config.OIDC_CLIENT_SECRET,

@@ -20,6 +20,10 @@ const schema = z.object({
   ML_URL: optionalUrl,
   // Optional platform links (read through the providers' report views with this product's own login).
   TRUEBATCH_DATABASE_URL: optionalUrl,
+  // The other TrueBatch editions (same four views as Tablets): batch context, CPV, golden batch and soft sensors for
+  // capsule and injectable batches too. Each is optional; an edition that is not linked is simply not read.
+  TRUEBATCH_CAPSULES_DATABASE_URL: optionalUrl,
+  TRUEBATCH_INJECTABLES_DATABASE_URL: optionalUrl,
   OPS_DATABASE_URL: optionalUrl,
   LIMS_DATABASE_URL: optionalUrl,
   // LEAD (Logbook): work orders planned from a maintenance recommendation (report.work_order_v1, by source_ref).

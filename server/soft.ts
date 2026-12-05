@@ -6,7 +6,7 @@ import { parseId, requirePermission } from './auth.js';
 import { Refusal, requireActiveMachine, type Master } from './master.js';
 import { MlOff, type MlClient } from './ml.js';
 import { machineData, machineTags, shortName } from './mldata.js';
-import { limsValues, parseLimitText, tbValues, type LabValue, type Links } from './links.js';
+import { limsValues, parseLimitText, tbValues, trueBatchOn, type LabValue, type Links } from './links.js';
 import { storeModel } from './routes/ml.js';
 
 // C6 soft sensors (phase 4): predict a lab result of a batch from its process tags, in real time.
@@ -89,7 +89,7 @@ export async function softTests(sql: Sql, links: Links, machineId: number, produ
     add('demo', await sql<LabValue[]>`select b.batch_no as lot, d.test_key as key, d.test_name as name, d.value, d.unit, d.limit_text
       from demo_lab_results d join batches b on b.id = d.batch_id where b.id = any(${bs.map((b) => b.id)})`);
     if (links.lims) add('lims', await limsValues(links, nos));
-    if (links.truebatch) add('truebatch', await tbValues(links, nos));
+    if (trueBatchOn(links)) add('truebatch', await tbValues(links, nos));
   }
   return { batches: bs.length, tests: out.sort((a, b) => b.pairs - a.pairs), minPairs: MIN_PAIRS };
 }
@@ -115,7 +115,7 @@ async function batchesData(sql: Sql, machineId: number, bs: { start: number; end
 
 export async function trainSoft(sql: Sql, ml: MlClient, links: Links, o: { machineId: number; product: string; source: SoftSource; key: string; names?: string[]; actor: { id: number | null; fullName: string }; seed?: boolean }) {
   if (o.source === 'lims' && !links.lims) throw new Refusal('LIMS is not linked.');
-  if (o.source === 'truebatch' && !links.truebatch) throw new Refusal('TrueBatch is not linked.');
+  if (o.source === 'truebatch' && !trueBatchOn(links)) throw new Refusal('TrueBatch is not linked.');
   const bs = await productBatches(sql, o.machineId, o.product);
   const lab = await labSet(sql, links, o.source, o.key, bs.map((b) => b.batch_no));
   if (!lab) throw new Refusal('The lab results cannot be read now (link off or not granted).');
@@ -231,7 +231,7 @@ export function softRoutes(app: FastifyInstance, sql: Sql, master: Master, ml?: 
     const q = z.object({ machineId: z.coerce.number().int().positive(), product: z.string().min(1).max(80) }).safeParse(req.query);
     if (!q.success) return reply.code(400).send({ error: 'invalid' });
     const r = await softTests(sql, links, q.data.machineId, q.data.product);
-    return { ...r, demo: process.env.HISTORIAN_DEMO === '1', links: { lims: !!links.lims, truebatch: !!links.truebatch }, names: await defaultSoftNames(sql, q.data.machineId) };
+    return { ...r, demo: process.env.HISTORIAN_DEMO === '1', links: { lims: !!links.lims, truebatch: trueBatchOn(links) }, names: await defaultSoftNames(sql, q.data.machineId) };
   });
 
   app.post('/api/ml/soft/train', { preHandler: requirePermission('historian.model.train') }, async (req, reply) => {

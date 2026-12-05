@@ -4,10 +4,11 @@ import { dur, when } from '../fmt.js';
 import { Chart, COLORS, type ChartSeries } from '../components/Chart.js';
 import type { Me } from '../App.js';
 import { SoftPanel } from '../components/Soft.js';
+import { editionName } from '../../../shared/editions.js';
 
 interface BatchCtx { batch: Batch & { productName: string | null }; steps: { step: string; stepName: string; start: string; end: string | null }[]; links: string[];
   materials?: { lot_number: string; material_code: string; quantity: number | null; unit: string | null; step_name: string | null; step: string | null }[] | null;
-  release?: { known: boolean; released: boolean; status: string | null; coa: string | null; eligible: boolean } | null;
+  release?: { known: boolean; edition?: string | null; released: boolean; status: string | null; coa: string | null; eligible: boolean } | null;
   running?: { stage_title: string | null; step_title: string | null; expected_finish_at: string | null; expected_yield_percent: number | null } | null;
   alarms: { n: number; action: number } }
 
@@ -20,20 +21,20 @@ function BatchContext({ id, onClose }: { id: number; onClose: () => void }) {
   return <div className="card">
     <div className="card-head"><h2>Batch {b.batchNo}</h2><button onClick={onClose}>Close</button></div>
     <p className="small">{b.productName ? `${b.productName} (${b.product})` : b.product || 'no product'} · {when(b.start)} – {b.end ? when(b.end) : 'running'} ·
-      {b.source === 'truebatch' ? ' from TrueBatch (machine use)' : " from the machine's batch-id tag"} · {c.alarms.n} alarm(s){c.alarms.action ? `, ${c.alarms.action} action` : ''}</p>
-    {c.release && <p className="small">{c.release.known ? <>TrueBatch: <b>{c.release.status ?? '-'}</b>{c.release.released ? ' (released)' : ' (not released)'}</> : 'Not in TrueBatch.'}
+      {b.source === 'truebatch' ? <> from <b>{editionName(b.edition)}</b> (machine use)</> : " from the machine's batch-id tag"} · {c.alarms.n} alarm(s){c.alarms.action ? `, ${c.alarms.action} action` : ''}</p>
+    {c.release && <p className="small">{c.release.known ? <>{editionName(c.release.edition ?? b.edition)}: <b>{c.release.status ?? '-'}</b>{c.release.released ? ' (released)' : ' (not released)'}</> : 'Not in TrueBatch.'}
       {c.release.coa != null && <> · release CoA: <b>{c.release.coa}</b></>}</p>}
     {c.running && <p className="small">Now (Operations): {c.running.stage_title} › {c.running.step_title}{c.running.expected_finish_at ? `, expected finish ${when(c.running.expected_finish_at)}` : ''}
       {c.running.expected_yield_percent != null ? `, expected yield ${c.running.expected_yield_percent} %` : ''}</p>}
     {c.steps.length > 0 && <><b className="small">Steps on this machine</b><ul className="small">{c.steps.map((s) => <li key={s.step + s.start}>{s.stepName || s.step}: {when(s.start)} – {s.end ? when(s.end) : 'running'}</li>)}</ul></>}
-    {c.materials && c.materials.length > 0 && <><b className="small">Material lots (TrueBatch)</b><ul className="small">{c.materials.slice(0, 30).map((m, i) => <li key={i}>{m.material_code} lot <b>{m.lot_number}</b>
+    {c.materials && c.materials.length > 0 && <><b className="small">Material lots ({editionName(b.edition)})</b><ul className="small">{c.materials.slice(0, 30).map((m, i) => <li key={i}>{m.material_code} lot <b>{m.lot_number}</b>
       {m.quantity != null ? ` · ${m.quantity} ${m.unit ?? ''}` : ''}{m.step_name || m.step ? ` · ${m.step_name || m.step}` : ''}</li>)}</ul></>}
     {!c.links.length && <p className="muted small">TrueBatch, Operations and LIMS are not linked: only the historian's own data is shown.</p>}
     <SoftPanel batchId={id} />
   </div>;
 }
 
-interface Batch { id: number; machineId: number; batchNo: string; product: string; productName?: string | null; productMissing?: boolean; start: string; end: string | null; durationS: number; source: string }
+interface Batch { id: number; machineId: number; batchNo: string; product: string; productName?: string | null; productMissing?: boolean; start: string; end: string | null; durationS: number; source: string; edition?: string | null }
 interface Model { id: number; machineId: number; kind: string; version: number; params: { product?: string; names?: string[] }; approvedBy: string | null }
 interface GoldenScore { batch: { batch_no: string; product: string }; names: string[]; problems?: string[];
   score: { deviates: boolean; distance: number; progress: number; reason: string; tags: { tag: string; out_frac: number; worst_sd: number; direction: string | null; first_out_min: number | null }[];
@@ -83,7 +84,7 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
     <>
       <h1>Batches</h1>
       <div className="row"><select value={machine ?? ''} onChange={(e) => setMachine(Number(e.target.value))}>{machines.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}</select>
-        <span className="muted small" style={{ alignSelf: 'center' }}>Batches come from TrueBatch when it is linked (which batch used this machine, at which step), and from the machine's batch-id tag.</span></div>
+        <span className="muted small" style={{ alignSelf: 'center' }}>Batches come from TrueBatch when it is linked (Tablets, Capsules, Injectables: which batch used this machine, at which step), and from the machine's batch-id tag.</span></div>
       <div className="split wide-right">
         <div>
           {detail && <BatchContext id={detail} onClose={() => setDetail(null)} />}
@@ -114,7 +115,7 @@ export function Batches({ params }: { params: URLSearchParams; me: Me }) {
           <div className="table-wrap"><table className="register"><thead><tr><th></th><th>Batch</th><th>Start</th><th>Length</th><th></th></tr></thead><tbody>
             {batches.slice(0, shown).map((b) => <tr key={b.id}>
               <td><input type="checkbox" checked={sel.includes(b.id)} onChange={() => setSel((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id].slice(-12)))} /></td>
-              <td><b className="bn">{b.batchNo}</b><div className="muted small">{productText(b)}{!b.end ? ' · running' : ''}{b.source === 'truebatch' ? ' · TrueBatch' : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small nowrap">{dur(b.durationS)}</td>
+              <td><b className="bn">{b.batchNo}</b><div className="muted small">{productText(b)}{!b.end ? ' · running' : ''}{b.source === 'truebatch' ? ` · ${editionName(b.edition)}` : ''}</div></td><td className="nowrap small">{when(b.start)}</td><td className="small nowrap">{dur(b.durationS)}</td>
               <td className="actions-cell compact"><button onClick={() => setDetail(b.id)}>Details</button><button onClick={() => compare(b)}>Golden</button><a className="button" href={`#/reports?batch=${b.id}`}>Report</a></td></tr>)}
           </tbody></table></div>
           {batches.length > shown && <div className="row inline-row"><button onClick={() => setShown(shown + 25)}>Show {Math.min(25, batches.length - shown)} more</button>
