@@ -200,7 +200,7 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
   // ---- batches ----
   app.get('/api/batches', { preHandler: requirePermission() }, async (req) => {
     const q = z.object({ machineId: z.coerce.number().int().optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
-    const rows = await sql<{ product: string }[]>`select b.id::int, b.machine_id::int as "machineId", b.batch_no as "batchNo", b.product, b.start_ts as "start", b.end_ts as "end", b.source,
+    const rows = await sql<{ product: string }[]>`select b.id::int, b.machine_id::int as "machineId", b.batch_no as "batchNo", b.product, b.start_ts as "start", b.end_ts as "end", b.source, b.edition,
       extract(epoch from coalesce(b.end_ts, now()) - b.start_ts)::int as "durationS"
       from batches b where ${q.machineId ? sql`b.machine_id = ${q.machineId}` : sql`true`} order by b.start_ts desc limit ${q.limit}`;
     const names = await productNames(master, rows.map((r) => r.product));

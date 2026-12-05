@@ -7,6 +7,7 @@ import { can, type Me } from '../App.js';
 import { kindOf } from '../kind.js';
 import { RecBox, type Rec } from '../components/Rec.js';
 import { SOFT_ADVISORY, SoftScatter, sourceText, type SoftSpec, type SoftValidation } from '../components/Soft.js';
+import { editionName } from '../../../shared/editions.js';
 
 interface Model { id: number; machineId: number; kind: string; version: number; params: Record<string, unknown>; from: string | null; to: string | null; createdAt: string;
   createdBy: string | null; approvedBy: string | null; approvedAt: string | null; importance: { tags: { tag: string; tagId: number | null; score: number; reason: string;
@@ -226,7 +227,7 @@ function WatchForm({ machine, onDone }: { machine: number; onDone: () => void })
   );
 }
 
-interface Cand { id: number; batchNo: string; source: string; start: string; end: string; qa: { known: boolean; released: boolean; status: string | null; coa: string | null; eligible: boolean } | null }
+interface Cand { id: number; batchNo: string; source: string; edition?: string | null; start: string; end: string; qa: { known: boolean; released: boolean; status: string | null; coa: string | null; eligible: boolean } | null }
 function GoldenForm({ machine, onDone }: { machine: number; onDone: () => void }) {
   const [products, setProducts] = useState<string[]>([]);
   const [product, setProduct] = useState('');
@@ -244,7 +245,7 @@ function GoldenForm({ machine, onDone }: { machine: number; onDone: () => void }
     setBusy(true); setErr(null);
     try { await post('/api/ml/golden/train', { machineId: machine, best: sel }); setSel([]); onDone(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
-  const qaText = (r: Cand) => !r.qa ? '' : !r.qa.known ? 'not in TrueBatch' : `${r.qa.released ? 'released' : r.qa.status ?? 'not released'}${r.qa.coa ? ` · CoA ${r.qa.coa}` : ''}`;
+  const qaText = (r: Cand) => !r.qa ? '' : !r.qa.known ? 'not in TrueBatch' : `${editionName(r.edition)}: ${r.qa.released ? 'released' : r.qa.status ?? 'not released'}${r.qa.coa ? ` · CoA ${r.qa.coa}` : ''}`;
   return (
     <div className="card"><h2>Make a golden batch</h2>
       <p className="muted small">The golden batch is made from QA-released batches with an approved release CoA (read from TrueBatch and LIMS). {c?.rule}

@@ -123,7 +123,7 @@ describe('C1 batch context from TrueBatch', () => {
     expect(d.materials).toEqual([expect.objectContaining({ lot_number: 'L-001', material_code: 'RM-PCM' })]);
     expect(d.release).toMatchObject({ known: true, released: false, eligible: false });
     expect(d.running).toMatchObject({ step_title: 'Compress', expected_yield_percent: 98.5 });
-    expect((await call(t.app, viewer, 'GET', '/api/links')).json()).toEqual({ truebatch: true, ops: true, lims: true });
+    expect((await call(t.app, viewer, 'GET', '/api/links')).json()).toEqual({ truebatch: true, editions: ['truebatch'], ops: true, lims: true });
   });
 
   it('a view that is not there (or not granted) reads as nothing, not an error', async () => {
