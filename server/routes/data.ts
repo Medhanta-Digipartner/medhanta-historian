@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Sql } from '../db.js';
 import { parseId, requirePermission } from '../auth.js';
 import { machineNames, productLabel, productNames, type Master } from '../master.js';
+import { machineActivity } from '../activity.js';
 
 // A plant day in the one suite style: "2026-12-01" -> "1 Dec 2026".
 const dayWords = (day: string) =>
@@ -126,7 +127,10 @@ export function dataRoutes(app: FastifyInstance, sql: Sql, master: Master, tz: s
           and x.tag_id in (select t.id from tags t where t.connection_id = c.id))) as "lastValueAt"
       from connections c left join connection_status s on s.connection_id = c.id where c.machine_id = ${id}`;
     const batchOut = batch ? { ...batch, productText: batch.product ? productLabel(await productNames(master, [batch.product]), batch.product) : '' } : null;
-    return { machine, tags, batch: batchOut, findings, alarms, connections: conn, now: new Date() };
+    // P-13: running or idle, the same rule the alarms follow (server/activity.ts)
+    const now = Date.now();
+    const act = (await machineActivity(sql, { from: now - 60_000, to: now, machineIds: [id] })).get(id);
+    return { machine, tags, batch: batchOut, findings, alarms, connections: conn, running: act ? act.at(now) : true, now: new Date(now) };
   });
 
   // ---- readings (logsheet) ----

@@ -15,6 +15,7 @@ import { serverNowMs } from '../clock.js';
 interface Live {
   machine: { id: number; itemId: string; code: string; name: string; type: string | null };
   tags: LiveTag[];
+  running?: boolean;
   batch: { id: number; batchNo: string; product: string; productText?: string; start: string } | null;
   findings: { id: number; kind: string; severity: string; title: string; start: string; last: string; detail: Record<string, unknown> }[];
   alarms: { id: number; tag: string; level: string; direction: string; limit: number; start: string; worst: number; acked: boolean }[];
@@ -42,7 +43,7 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
   }, [id]);
   if (err) return <p className="notice">{err}</p>;
   if (!l) return <p className="muted">Loading ...</p>;
-  const st = machineState(l.machine.type, l.tags, l.machine.code);
+  const st = machineState(l.machine.type, l.tags, l.machine.code, l.running);
   const openTrend = (t: LiveTag) => { window.location.hash = `/trends?tags=${t.id}&range=6h`; };
   const numeric = l.tags.filter((t) => t.text == null || t.value != null);
   return (
@@ -59,13 +60,13 @@ export function MachinePage({ id, me }: { id: number; me: Me }) {
       </div>
       <div className="split">
         <div>
-          <Mimic type={l.machine.type} code={l.machine.code} tags={l.tags} title={l.machine.name} onPick={openTrend} batch={l.batch} />
+          <Mimic type={l.machine.type} code={l.machine.code} tags={l.tags} title={l.machine.name} onPick={openTrend} batch={l.batch} state={st} />
           <p className="muted small">Live, every 2 s. Click a value to open its trend. Green: inside limits · amber: past alert limit · red: past action limit · grey: bad or no new value.</p>
         </div>
         <div>
           <div className="card">
             <h2>Now</h2>
-            <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : st === 'no data' ? '' : 'chip-warn'}`}>{st}</span>
+            <div className="row" style={{ margin: 0 }}><span className={`chip ${st === 'running' ? 'chip-ok' : st === 'fault' ? 'chip-bad' : st === 'no data' || st === 'idle' ? '' : 'chip-warn'}`}>{st}</span>
               {l.batch && <span className="chip chip-info wrap">Batch {l.batch.batchNo} · {l.batch.productText || l.batch.product} · {dur((serverNowMs() - new Date(l.batch.start).getTime()) / 1000)}</span>}</div>
             {(() => { const s = ctx?.steps.filter((x) => !x.end).pop(); return s || ctx?.running ? <div className="small">{s ? <>Step: <b>{s.stepName || s.step}</b></> : null}
               {ctx?.running?.expected_finish_at ? ` · expected finish ${when(ctx.running.expected_finish_at)} (Operations)` : ''}</div> : null; })()}

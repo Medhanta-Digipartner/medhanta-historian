@@ -1,6 +1,7 @@
 import type { Sql } from './db.js';
 import { evaluate, inputs, parse, windows, winKey, type Node } from '../shared/expr.js';
 import { ingest } from './routes/edge.js';
+import { machineActivity, type Activity } from './activity.js';
 
 // Background jobs inside the app process (one app instance per installation):
 //   rollups (30 s), alarms (10 s), calculated tags (5 s tick, each tag at its own scan rate; and once over the
@@ -48,7 +49,7 @@ export async function runRollups(sql: Sql, maxHours = 500): Promise<number> {
 }
 
 // ------------------------------------------------------------------------------------------- alarms
-interface LimitRow { tag_id: number; version: number; alert_lo: number | null; alert_hi: number | null; action_lo: number | null; action_hi: number | null; delay_s: number }
+interface LimitRow { tag_id: number; machine_id: number | null; version: number; alert_lo: number | null; alert_hi: number | null; action_lo: number | null; action_hi: number | null; delay_s: number }
 const cursors = new Map<number, number>();   // tag id -> last evaluated sample time (ms)
 
 
@@ -57,20 +58,40 @@ const cursors = new Map<number, number>();   // tag id -> last evaluated sample 
  * inside the limit by a small margin (1 % of the limit) for at least the same delay (min 60 s): standard alarm
  * hysteresis, so a noisy signal near its limit gives one alarm, not hundreds. The alarm ends when the value first went
  * back inside. Bad or uncertain values change nothing (a lost signal is a gap, not an excursion).
+ * Only while the machine runs (P-13, server/activity.ts): an idle machine raises nothing, and an open alarm ends when its
+ * machine stopped.
  * `history`: evaluate these tags from this time (a back-fill), without touching the running cursors.
  */
 export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: number[]; fromMs: number }): Promise<number> {
-  const limits = await sql<LimitRow[]>`select l.tag_id, l.version, l.alert_lo, l.alert_hi, l.action_lo, l.action_hi, l.delay_s
+  const limits = await sql<LimitRow[]>`select l.tag_id, t.machine_id::int, l.version, l.alert_lo, l.alert_hi, l.action_lo, l.action_hi, l.delay_s
     from signed_limits l join tags t on t.id = l.tag_id where t.active ${history ? sql`and l.tag_id = any(${history.tags})` : sql``}`;
+  if (!limits.length) return 0;
   let changes = 0;
   type Open = { id: number; start_ts: Date; worst: number };
+  const lookOf = (l: LimitRow) => Math.min(history ? history.fromMs : cursors.get(l.tag_id) ?? now - 3600_000, now) - (Math.max(l.delay_s, 60) + 60) * 1000;
+  // P-13: alarms only while the machine runs (server/activity.ts); an open alarm ends when its machine stops.
+  const open = await sql<{ id: number; tag_id: number; start_ts: Date }[]>`select id::int, tag_id, start_ts from alarms
+    where end_ts is null and tag_id = any(${limits.map((l) => l.tag_id)})`;
+  const from = Math.min(...limits.map(lookOf));
+  const activity = await machineActivity(sql, { from, to: now, since: Math.min(from, ...open.map((a) => a.start_ts.getTime())) });
+  // ends an open alarm at the first moment in (after, upTo] its machine was not running (at its start if it never ran)
+  const stopAt = async (id: number, start: Date, act: Activity, after: number, upTo = now) => {
+    const end = act.at(start.getTime()) ? Math.max(act.offFrom(after, upTo), start.getTime()) : start.getTime();
+    const r = await sql`update alarms set end_ts = ${new Date(end)} where id = ${id} and end_ts is null`;
+    changes += r.count;
+  };
   for (const l of limits) {
-    const from = history ? history.fromMs : cursors.get(l.tag_id) ?? now - 3600_000;
     const hold = Math.max(l.delay_s, 60);
-    const look = new Date(Math.min(from, now) - (hold + 60) * 1000);
+    const look = new Date(lookOf(l));
+    const act = l.machine_id == null ? undefined : activity.get(l.machine_id);
+    const runs = (t: number) => !act || act.at(t);
     const rows = await sql<{ ts: Date; value: number }[]>`select ts, value from samples
       where tag_id = ${l.tag_id} and ts > ${look} and ts <= ${new Date(now)} and quality = 0 and value is not null order by ts`;
-    if (!rows.length) continue;
+    if (!rows.length) {
+      // no readings (a machine at rest may send none): its open alarms end when it stopped
+      if (act && !act.at(now)) for (const a of open.filter((x) => x.tag_id === l.tag_id)) await stopAt(a.id, a.start_ts, act, a.start_ts.getTime());
+      continue;
+    }
     for (const [level, direction, lim] of [['action', 'hi', l.action_hi], ['action', 'lo', l.action_lo], ['alert', 'hi', l.alert_hi], ['alert', 'lo', l.alert_lo]] as const) {
       if (lim == null) continue;
       const margin = Math.max(Math.abs(lim) * 0.01, 1e-9);
@@ -85,8 +106,17 @@ export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: nu
       let doneUntil = o ? (o.end_ts ?? o.start_ts) : null;
       let breach: { start: Date; worst: number } | null = null;
       let inside: Date | null = null;
+      let ran = (doneUntil ?? look).getTime();   // the last running moment looked at
       for (const r of rows) {
         if (doneUntil && r.ts <= doneUntil) continue;
+        if (!runs(r.ts.getTime())) {
+          // an idle machine raises nothing (a 0 at rest is no excursion); an open alarm ends when the machine stopped
+          breach = null;
+          inside = null;
+          if (cur) { await stopAt(cur.id, cur.start_ts, act!, ran, r.ts.getTime()); cur = null; }
+          continue;
+        }
+        ran = r.ts.getTime();
         if (beyond(r.value)) {
           inside = null;
           if (cur) {
@@ -119,6 +149,7 @@ export async function runAlarms(sql: Sql, now = Date.now(), history?: { tags: nu
           }
         }
       }
+      if (cur && act && !act.at(now)) await stopAt(cur.id, cur.start_ts, act, ran);
     }
     if (!history) cursors.set(l.tag_id, Math.max(rows[rows.length - 1]!.ts.getTime() - (hold + 60) * 1000, cursors.get(l.tag_id) ?? 0));
   }

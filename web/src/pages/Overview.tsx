@@ -5,7 +5,7 @@ import { byShort, stateOf, type LiveTag } from '../components/Mimic.js';
 import { kindOf } from '../kind.js';
 
 interface Machine { id: number; code: string; name: string; type: string | null; active: boolean; tags: number; alarms: number; findings: number }
-interface Live { machine: Machine; tags: LiveTag[]; batch: { batchNo: string; product: string } | null; findings: { id: number; title: string; severity: string }[];
+interface Live { machine: Machine; tags: LiveTag[]; running?: boolean; batch: { batchNo: string; product: string } | null; findings: { id: number; title: string; severity: string }[];
   alarms: { id: number; tag: string; level: string; acked: boolean }[]; connections: { name: string; kind: string; state: string | null; lastValueAt: string | null }[] }
 
 const KEY: Record<string, string[]> = {
@@ -14,14 +14,16 @@ const KEY: Record<string, string[]> = {
   pump: ['VibRMS', 'BearingTemp', 'Flow', 'DischargePressure'],
 };
 
-export function machineState(type: string | null, tags: LiveTag[], code = '') {
+// P-13: `running` is the server's decision (run signal, batches; the rule the alarms follow): a machine at rest is "idle".
+export function machineState(type: string | null, tags: LiveTag[], code = '', running?: boolean) {
   if (!tags.some((t) => t.value != null || t.text != null)) return 'no data';   // never a value: not "running"
   const v = byShort(tags);
-  if (kindOf(type, code) === 'press' && v.State) return ({ 1: 'running', 2: 'fault', 3: 'changeover', 0: 'stopped' } as Record<number, string>)[v.State?.value ?? -1] ?? 'unknown';
+  if (kindOf(type, code) === 'press' && v.State) return ({ 1: 'running', 2: 'fault', 3: 'changeover', 0: 'idle' } as Record<number, string>)[v.State?.value ?? -1] ?? 'unknown';
+  if (running !== undefined) return running ? 'running' : 'idle';
   const run = tags.find((t) => t.role === 'run') ?? v.FanRunning;
-  return run ? ((run.value ?? 0) >= 0.5 ? 'running' : 'stopped') : 'running';
+  return run ? ((run.value ?? 0) >= 0.5 ? 'running' : 'idle') : 'running';
 }
-const CHIP: Record<string, string> = { running: 'chip-ok', fault: 'chip-bad', changeover: 'chip-info', stopped: 'chip-warn', unknown: '', 'no data': '' };
+const CHIP: Record<string, string> = { running: 'chip-ok', fault: 'chip-bad', changeover: 'chip-info', idle: '', unknown: '', 'no data': '' };
 
 export function Overview() {
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -55,7 +57,7 @@ export function Overview() {
         {machines.map((m) => {
           const l = live[m.id];
           const v = l ? byShort(l.tags) : {};
-          const st = l ? machineState(m.type, l.tags, m.code) : 'unknown';
+          const st = l ? machineState(m.type, l.tags, m.code, l.running) : 'unknown';
           const unacked = l?.alarms.filter((a) => !a.acked).length ?? 0;
           return (
             <a key={m.id} className="mcard" href={`#/machine/${m.id}`}>

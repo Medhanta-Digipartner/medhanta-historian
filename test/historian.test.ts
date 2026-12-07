@@ -265,7 +265,10 @@ describe('alarms over late history', () => {
     const [tag] = await t.owner<{ id: number }[]>`select id from tags where name = 'PUMP-07.VibRMS'`;
     const base = Date.now() - 5 * 86400_000;                              // five days ago: a back-filled excursion
     const vals = [[0, 2], [60, 8], [120, 8.2], [180, 8.1], [240, 2], [300, 2], [360, 2], [420, 2]].map(([s, v]) => [tag!.id, base + s! * 1000, v, null, 0, null]);
-    await edge('POST', '/edge/v1/samples', { samples: vals });
+    // P-13: the pump has batches now, so alarms need it running then: its run flag said so
+    const [run] = await t.owner<{ id: number }[]>`select id from tags where name = 'PUMP-07.Running'`;
+    await call(t.app, eng, 'PATCH', `/api/tags/${run!.id}`, { role: 'run', reason: 'run flag' });
+    await edge('POST', '/edge/v1/samples', { samples: [...vals, [run!.id, base - 60_000, 1, null, 0, null]] });
     const before = (await t.owner`select count(*)::int as n from alarms where tag_id = ${tag!.id}`)[0]!.n;
     await runAlarms(t.sql, Date.now(), { tags: [tag!.id], fromMs: base - 60_000 });
     const after = await t.owner<{ start_ts: Date; level: string }[]>`select start_ts, level from alarms where tag_id = ${tag!.id} order by start_ts`;

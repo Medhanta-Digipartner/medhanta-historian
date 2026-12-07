@@ -63,10 +63,10 @@ function Frame({ children, title, state }: { children: ReactNode; title: string;
 }
 
 // ----------------------------------------------------------------------------------------------- tablet press
-export function PressMimic({ v, onPick, batch }: { v: Values; onPick?: (t: LiveTag) => void; batch?: { batchNo: string; product: string } | null }) {
+export function PressMimic({ v, onPick, batch, fallback }: { v: Values; onPick?: (t: LiveTag) => void; batch?: { batchNo: string; product: string } | null; fallback?: string }) {
   const speed = v.TurretSpeed?.value ?? 0;
   const st = v.State?.value;
-  const state = st === 1 ? 'running' : st === 2 ? 'fault' : st === 3 ? 'changeover' : 'stopped';
+  const state = st === 1 ? 'running' : st === 2 ? 'fault' : st === 3 ? 'changeover' : st === 0 ? 'idle' : fallback ?? 'idle';   // no State tag: the Now card's state
   const rot = speed > 0.5 ? `${(60 / speed).toFixed(2)}s` : '0s';
   const stations = Array.from({ length: 18 }, (_, i) => i);
   return (
@@ -121,7 +121,7 @@ export function AhuMimic({ v, onPick }: { v: Values; onPick?: (t: LiveTag) => vo
   const load = Math.max(0, Math.min(100, v.FilterLoad_pct?.value ?? (((v.FilterDP?.value ?? 140) - 140) / 310) * 100));
   const flowDur = fan > 1 ? `${(120 / fan).toFixed(2)}s` : '0s';
   return (
-    <Frame title="Air handling unit and clean room" state={running ? 'running' : 'stopped'}>
+    <Frame title="Air handling unit and clean room" state={running ? 'running' : 'idle'}>
       {/* casing */}
       <rect x="40" y="120" width="520" height="150" rx="10" fill="url(#steel)" stroke="#9aa1ab" />
       <text x="56" y="112" fontSize="11" fill="#666b73">Outside / return air</text>
@@ -177,7 +177,7 @@ export function PumpMimic({ v, onPick }: { v: Values; onPick?: (t: LiveTag) => v
   const zones = [[0, 2.8, '#d8efe0'], [2.8, 4.5, '#fff1c2'], [4.5, 7.1, '#ffd9b8'], [7.1, zoneMax, '#f6c9c4']] as const;
   const shake = running && vib > 4.5 ? 'shake-hard' : running && vib > 2.8 ? 'shake' : '';
   return (
-    <Frame title="Purified water loop pump" state={running ? 'running' : 'stopped'}>
+    <Frame title="Purified water loop pump" state={running ? 'running' : 'idle'}>
       {/* pipes */}
       <path d="M40 330 L300 330" stroke="#b9c0c8" strokeWidth="26" /><path d="M40 330 L300 330" stroke="#1f63b8" strokeWidth="3" strokeDasharray="10 12" className="flow" style={{ animationPlayState: running ? 'running' : 'paused' }} />
       <path d="M390 250 L390 120 L860 120" fill="none" stroke="#b9c0c8" strokeWidth="26" strokeLinejoin="round" />
@@ -219,11 +219,11 @@ export function PumpMimic({ v, onPick }: { v: Values; onPick?: (t: LiveTag) => v
 }
 
 /** Any other machine: its tags as a neat grid around a machine block. */
-export function GenericMimic({ tags, title, onPick }: { tags: LiveTag[]; title: string; onPick?: (t: LiveTag) => void }) {
+export function GenericMimic({ tags, title, onPick, state }: { tags: LiveTag[]; title: string; onPick?: (t: LiveTag) => void; state?: string }) {
   const num_ = tags.filter((t) => t.text == null).slice(0, 16);
   const run = tags.find((t) => t.role === 'run');
   return (
-    <Frame title={title} state={run ? ((run.value ?? 0) >= 0.5 ? 'running' : 'stopped') : 'running'}>
+    <Frame title={title} state={state ?? (run ? ((run.value ?? 0) >= 0.5 ? 'running' : 'idle') : 'running')}>
       <rect x="330" y="150" width="240" height="170" rx="16" fill="url(#steel)" stroke="#9aa1ab" />
       <rect x="330" y="150" width="240" height="10" rx="5" fill="url(#brand)" />
       {num_.map((t, i) => <Val key={t.id} x={i % 2 ? 610 : 160} y={70 + Math.floor(i / 2) * 46} t={t} label={short(t.name)} w={140} onPick={onPick} />)}
@@ -231,11 +231,12 @@ export function GenericMimic({ tags, title, onPick }: { tags: LiveTag[]; title: 
   );
 }
 
-export function Mimic({ type, code, tags, title, onPick, batch }: { type: string | null; code?: string; tags: LiveTag[]; title: string; onPick?: (t: LiveTag) => void; batch?: { batchNo: string; product: string } | null }) {
+// `state`: the machine's state as the Now card shows it (running / idle ...), for drawings without their own state tag.
+export function Mimic({ type, code, tags, title, onPick, batch, state }: { type: string | null; code?: string; tags: LiveTag[]; title: string; onPick?: (t: LiveTag) => void; batch?: { batchNo: string; product: string } | null; state?: string }) {
   const v = byShort(tags);
   const k = kindOf(type, code);
-  if (k === 'press' && v.MainForce) return <PressMimic v={v} onPick={onPick} batch={batch} />;
+  if (k === 'press' && v.MainForce) return <PressMimic v={v} onPick={onPick} batch={batch} fallback={state} />;
   if (k === 'ahu' && v.RoomDP) return <AhuMimic v={v} onPick={onPick} />;
   if (k === 'pump' && v.VibRMS) return <PumpMimic v={v} onPick={onPick} />;
-  return <GenericMimic tags={tags} title={title} onPick={onPick} />;
+  return <GenericMimic tags={tags} title={title} onPick={onPick} state={state} />;
 }

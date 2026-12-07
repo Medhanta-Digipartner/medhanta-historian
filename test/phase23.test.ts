@@ -217,6 +217,12 @@ describe('A4 in-process CPV', () => {
 
 describe('C2 deviation notes', () => {
   it('turns action excursions into notes: one per tag per batch, one per tag per day without a batch', async () => {
+    // P-13: the press ran between batches too (its state tag says so), so the excursion between batches alarms
+    const [st] = await t.owner<{ id: number }[]>`insert into tags (name, connection_id, source_ref, machine_id, role)
+      select 'PRESS-23.State', connection_id, 'ns=1;s=S', machine_id, 'state' from tags where id = ${force} returning id`;
+    const on: [number, number, number, null, 0, null][] = [];
+    for (let ms = t0; ms <= T; ms += 10 * MIN) on.push([st!.id, ms, 1, null, 0, null]);
+    await ingest(t.sql, null, on);
     await runAlarms(t.sql, Date.now(), { tags: [force], fromMs: t0 });
     const [a] = await t.sql<{ n: number }[]>`select count(*)::int as n from alarms where level = 'action'`;
     expect(a!.n).toBe(3);
