@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { get, post } from './api.js';
 import { Overview } from './pages/Overview.js';
 import { MachinePage } from './pages/Machine.js';
@@ -16,6 +16,7 @@ import { Cpv } from './pages/Cpv.js';
 import { Snapshot } from './pages/Snapshot.js';
 import { Scan } from './pages/Scan.js';
 import { setServerTime } from './clock.js';
+import { onSessionEnd, remember, returnAfterSignIn } from './session.js';
 
 export interface Me { id: number; username: string; fullName: string; permissions: string[] }
 export const can = (me: Me, ...codes: string[]) => codes.some((c) => me.permissions.includes(c));
@@ -35,6 +36,10 @@ const TABS: [string, string, string?][] = [
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
+  // P-12: no session: the sign-in screen; "ended" when a signed-in screen was showing before
+  const [signIn, setSignIn] = useState<'' | 'first' | 'ended'>('');
+  const shown = useRef(false);
+  useEffect(() => onSessionEnd(() => { setSignIn(shown.current ? 'ended' : 'first'); setMe(null); }), []);
   const [toast, setToast] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const { path, params } = useHash();
@@ -46,10 +51,9 @@ export function App() {
     .then((h) => { setServerTime(h.serverTime); setSimulated(!!h.simulated); }, () => {})
     .then(() => get<Me>('/api/me')).then((m) => {
     setMe(m);
+    shown.current = true;
     // back from sign-in: open the page the person came for (e.g. a machine label scanned on a phone)
-    const back = sessionStorage.getItem('historian.after-login');
-    sessionStorage.removeItem('historian.after-login');
-    if (back && back !== '#/' && (!window.location.hash || window.location.hash === '#/')) window.location.hash = back;
+    returnAfterSignIn();
   }).catch(() => {}); }, []);
   // back from an e-signature: show the outcome and return to where the person was
   useEffect(() => {
@@ -62,7 +66,11 @@ export function App() {
   }, [path]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 6000); return () => clearTimeout(t); } }, [toast]);
   const banner = simulated && <div className="sim-banner" role="note">Simulated demo data · fictional plant</div>;
-  if (!me) return <>{banner}<div className="page"><p className="muted">Loading ...</p></div></>;
+  if (!me) return <>{banner}<div className="page">{signIn ? <div className="card" style={{ maxWidth: '26rem', margin: '3rem auto' }}>
+    <h1>Medhanta Historian</h1>
+    {signIn === 'ended' && <p className="notice">Your session has ended. Sign in again.</p>}
+    <div><button className="primary" onClick={() => { remember(); window.location.href = '/login'; }}>Sign in</button></div>
+  </div> : <p className="muted">Loading ...</p>}</div></>;
   const top = '/' + (path.split('/')[1] ?? '');
   const logout = async () => { const r = await post<{ logoutUrl: string | null }>('/api/logout'); window.location.href = r.logoutUrl ?? '/'; };
   let page;
