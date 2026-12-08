@@ -11,3 +11,8 @@ export function returnAfterSignIn() {
   sessionStorage.removeItem(KEY);
   if (back && back.startsWith('/') && !back.startsWith('//') && back !== here()) location.replace(back);
 }
+// 1.28.40: after the session ends, calls still in flight answer 401; the sign-in screen already shows it, so their
+// rejections are not reported again as uncaught errors in the console. Other errors are reported as before.
+if (typeof window !== 'undefined') {
+  window.addEventListener('unhandledrejection', (e) => { if ((e.reason as { status?: unknown } | null)?.status === 401) e.preventDefault(); });
+}
