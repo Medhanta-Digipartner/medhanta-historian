@@ -221,6 +221,30 @@ describe('bundled collector, demo flag, published views', () => {
     const cols = await t.owner`select table_name from information_schema.views where table_schema = 'report' and table_name like '%_v1'`;
     expect(cols.map((c) => c.table_name).sort()).toEqual(expect.arrayContaining(['batch_v1', 'excursion_v1', 'finding_v1', 'tag_hourly_v1', 'tag_v1']));
   });
+  it('tag coding (1.28.44): tag_v1 ends with the asset area / line, CPP, spec key and the signed limits in use', async () => {
+    const cols = await t.owner<{ column_name: string }[]>`select column_name from information_schema.columns
+      where table_schema = 'report' and table_name = 'tag_v1' order by ordinal_position`;
+    expect(cols.map((c) => c.column_name)).toEqual(['tag_id', 'name', 'equipment_id', 'tag_group', 'description', 'unit', 'data_type', 'kind',
+      'role', 'active', 'read_at', 'data_as_of', 'area', 'line', 'cpp', 'spec_key', 'alert_lo', 'alert_hi', 'action_lo', 'action_hi',
+      'limit_delay_s', 'limit_version', 'limit_signed_by', 'limit_signed_at']);
+    const row = async () => (await t.owner`select * from report.tag_v1 where name = 'PUMP-07.VibRMS'`)[0]!;
+    // Limits signed in PL-05; no asset model yet.
+    expect(await row()).toMatchObject({ area: null, line: null, cpp: false, spec_key: null, alert_lo: null, alert_hi: 4.5, action_lo: null,
+      action_hi: 7.1, limit_delay_s: 0, limit_version: 1, limit_signed_by: 'QA.ONE' });
+    expect((await row()).limit_signed_at).toBeInstanceOf(Date);
+    // Limits not signed are not in use: not published.
+    const [other] = await t.owner<{ id: number; name: string }[]>`select id, name from tags where name <> 'PUMP-07.VibRMS'
+      and id not in (select tag_id from tag_limits) order by id limit 1`;
+    await t.owner`insert into tag_limits (tag_id, version, alert_hi, action_hi) values (${other!.id}, 1, 1, 2)`;
+    expect((await t.owner`select alert_hi, limit_version, limit_signed_by from report.tag_v1 where tag_id = ${other!.id}`)[0])
+      .toEqual({ alert_hi: null, limit_version: null, limit_signed_by: null });
+    // The asset tree gives the area and line above the machine.
+    const site = (await call(t.app, eng, 'POST', '/api/assets', { kind: 'site', label: 'Plant 1' })).json().id;
+    const area = (await call(t.app, eng, 'POST', '/api/assets', { kind: 'area', parentId: site, label: 'Utilities' })).json().id;
+    const line = (await call(t.app, eng, 'POST', '/api/assets', { kind: 'line', parentId: area, label: 'Cooling water' })).json().id;
+    expect((await call(t.app, eng, 'POST', '/api/assets', { kind: 'machine', parentId: line, machineId })).statusCode).toBeLessThan(300);
+    expect(await row()).toMatchObject({ area: 'Utilities', line: 'Cooling water' });
+  });
 });
 
 describe('readings table', () => {
